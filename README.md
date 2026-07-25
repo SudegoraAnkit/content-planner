@@ -19,13 +19,81 @@
 
 ## 🎯 What is TechPlanner AI?
 
-TechPlanner AI is a **multi-purpose Kanban planning tool** designed for content creators, developers, and learners. It ships with domain-specific templates for **YouTube content pipelines**, **DSA revision tracking** (with spaced repetition stages), and **course/syllabus planning** — all running **100% locally in your browser** with zero backend servers.
+TechPlanner AI is a **multi-purpose Kanban planning tool** designed for content creators, developers, and learners. It ships with domain-specific templates for **YouTube content pipelines**, **DSA[...]
 
 Every board, card, user account, and API key is stored in the browser's **IndexedDB** via Dexie.js. Your data never leaves your machine.
 
 ### 🔗 Live Demo
 
 **[https://content-planner-eta.vercel.app/](https://content-planner-eta.vercel.app/)**
+
+---
+
+## 🏗️ Architecture Overview
+
+```mermaid
+graph TB
+    subgraph "User Interface Layer"
+        AuthView["🔐 Auth View<br/>Signup/Signin"]
+        BoardView["🗂️ Board View<br/>Kanban Drag-Drop"]
+        CalendarView["📅 Calendar View<br/>Date Visualization"]
+        ListView["📋 List View<br/>Roadmap/Table"]
+        CardModal["📄 Card Modal<br/>Topic Details + AI"]
+        SettingsView["⚙️ Settings View<br/>API Config"]
+        Sidebar["📍 Sidebar<br/>Navigation"]
+    end
+
+    subgraph "React Application Layer"
+        App["🔄 App.jsx<br/>State & Routing<br/>Event Handlers"]
+        Components["Component Tree"]
+    end
+
+    subgraph "Business Logic & Data Layer"
+        DB["💾 IndexedDB<br/>Dexie.js Schema<br/>Users | Boards | Cards | Tasks"]
+        Hooks["⚡ useLiveQuery<br/>Reactive Queries<br/>dexie-react-hooks"]
+    end
+
+    subgraph "External Services"
+        GeminiAI["🤖 Google Gemini API<br/>Content Generation<br/>Task Breakdown"]
+    end
+
+    subgraph "Build & Deployment"
+        Vite["⚙️ Vite 5<br/>Build Tool<br/>HMR Development"]
+        Vercel["☁️ Vercel / Netlify<br/>Static SPA Hosting"]
+    end
+
+    subgraph "Supporting Libraries"
+        Lucide["🎨 Lucide React<br/>UI Icons"]
+        CSS["🎨 Vanilla CSS<br/>Dark Theme"]
+    end
+
+    AuthView --> App
+    BoardView --> App
+    CalendarView --> App
+    ListView --> App
+    CardModal --> App
+    SettingsView --> App
+    Sidebar --> App
+    
+    App --> Components
+    Components --> Hooks
+    Hooks --> DB
+    
+    CardModal --> GeminiAI
+    GeminiAI --> DB
+    
+    App --> Lucide
+    Components --> CSS
+    
+    App -.-> Vite
+    Vite -.-> Vercel
+
+    style App fill:#4f46e5,stroke:#312e81,color:#fff
+    style DB fill:#10b981,stroke:#065f46,color:#fff
+    style GeminiAI fill:#f59e0b,stroke:#92400e,color:#fff
+    style Vite fill:#8b5cf6,stroke:#6d28d9,color:#fff
+    style Vercel fill:#06b6d4,stroke:#164e63,color:#fff
+```
 
 ---
 
