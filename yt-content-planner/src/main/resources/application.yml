@@ -1,0 +1,49 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8080}
+  servlet:
+    session:
+      cookie:
+        name: YTPLANNER_SESSION
+        http-only: true
+        same-site: lax
+        secure: ${SESSION_COOKIE_SECURE:false}
+      timeout: 7d
+
+spring:
+  application:
+    name: yt-content-planner
+  datasource:
+    url: jdbc:h2:file:${app.data-dir}/ytplanner;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  h2:
+    console:
+      enabled: ${H2_CONSOLE_ENABLED:false}
+      path: /h2-console
+  web:
+    resources:
+      static-locations: classpath:/static/
+
+app:
+  data-dir: ${APP_DATA_DIR:./data}
+  encryption-key: ${APP_ENCRYPTION_KEY:}
+  cors-origins: ${APP_CORS_ORIGINS:}
+  auth:
+    allow-registration: ${APP_ALLOW_REGISTRATION:true}
+    google:
+      client-id: ${GOOGLE_CLIENT_ID:}
+      client-secret: ${GOOGLE_CLIENT_SECRET:}
+      redirect-uri: ${GOOGLE_REDIRECT_URI:{baseUrl}/login/oauth2/code/{registrationId}}
+  youtube:
+    daily-upload-limit: 100
+    daily-quota-limit: 10000
+    testing-token-expiry-days: 7
+  ai:
+    api-key: ${AI_API_KEY:}
+    provider: ${AI_PROVIDER:gemini}
+    model: ${AI_MODEL:gemini-2.5-flash}

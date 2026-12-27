@@ -1,8 +1,13 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'Static JS modules — no install step required'",
+  "buildCommand": "echo 'Static JS modules — no build step required'",
+  "outputDirectory": "yt-content-planner/src/main/resources/static",
   "cleanUrls": true,
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/((?!js/|css/|config\\.js|favicon\\.svg).*)",
       "destination": "/index.html"
     }
   ]
