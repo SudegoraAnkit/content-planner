@@ -204,6 +204,16 @@ async function boot() {
     state.providers = providers;
     state.user = me.authenticated ? me.user : null;
     if (state.user) {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('youtubeConnected') === '1') {
+        state.tab = 'settings';
+        toast('YouTube channel connected!', 'ok');
+        window.history.replaceState({}, '', '/');
+      } else if (params.get('youtubeError')) {
+        state.tab = 'settings';
+        toast(params.get('youtubeError'), 'err');
+        window.history.replaceState({}, '', '/');
+      }
       await refreshChannels();
     } else {
       await renderApp();

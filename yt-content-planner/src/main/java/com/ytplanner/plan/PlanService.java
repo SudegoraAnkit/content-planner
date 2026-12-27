@@ -204,6 +204,20 @@ public class PlanService {
     }
 
     @Transactional
+    public void updateGroup(long userId, long collectionId, long groupId, String title) {
+        requireCollection(userId, collectionId);
+        RawGroup grp = requireGroup(userId, groupId);
+        if (grp.collectionId() != collectionId) {
+            throw ApiException.badRequest("GROUP_MISMATCH", "Module or season does not belong to this course or show.");
+        }
+        if (title == null || title.isBlank()) {
+            throw ApiException.badRequest("INVALID_TITLE", "Title cannot be empty.");
+        }
+        jdbc.sql("UPDATE collection_groups SET title = :title WHERE id = :id AND collection_id = :collId AND user_id = :userId")
+                .param("title", title.trim()).param("id", groupId).param("collId", collectionId).param("userId", userId).update();
+    }
+
+    @Transactional
     public void reorderVideos(long userId, ReorderVideosRequest req) {
         if (req.ids() == null || req.ids().isEmpty()) return;
         Long collectionId = req.collectionId();

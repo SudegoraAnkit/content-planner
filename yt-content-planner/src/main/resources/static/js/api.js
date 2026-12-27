@@ -63,6 +63,12 @@ export const api = {
   addChannelRule: (channelId, payload) => request(`/api/channels/${channelId}/rules`, { method: 'POST', body: payload }),
   deleteChannelRule: (channelId, ruleId) => request(`/api/channels/${channelId}/rules/${ruleId}`, { method: 'DELETE' }),
   getQuota: (channelId) => request(`/api/channels/${channelId}/quota`),
+  getYouTubeConnectUrl: (channelId) => request(`/api/channels/${channelId}/youtube/connect-url`),
+  disconnectYouTube: (channelId) => request(`/api/channels/${channelId}/youtube`, { method: 'DELETE' }),
+  fetchYouTubeStats: (channelId, youtubeUrl) =>
+    request(`/api/channels/${channelId}/youtube/fetch-stats`, { method: 'POST', body: { youtubeUrl } }),
+  getChannelAnalytics: (channelId, days = 28) =>
+    request(`/api/channels/${channelId}/youtube/analytics?days=${days}`),
 
   // Plan: tree, collections, videos
   getTree: (channelId) => request(`/api/channels/${channelId}/tree`),
@@ -70,6 +76,8 @@ export const api = {
   updateCollection: (id, payload) => request(`/api/collections/${id}`, { method: 'PATCH', body: payload }),
   reorderCollections: (ids) => request('/api/collections/reorder', { method: 'POST', body: { ids } }),
   createGroup: (collectionId, title) => request(`/api/collections/${collectionId}/groups`, { method: 'POST', body: { title } }),
+  updateGroup: (collectionId, groupId, title) =>
+    request(`/api/collections/${collectionId}/groups/${groupId}`, { method: 'PATCH', body: { title } }),
   reorderGroups: (collectionId, ids) => request(`/api/collections/${collectionId}/groups/reorder`, { method: 'POST', body: { ids } }),
   reorderVideos: (payload) => request('/api/videos/reorder', { method: 'POST', body: payload }),
 
@@ -112,6 +120,7 @@ export const api = {
     return request(`/api/performance-checks?${q.toString()}`);
   },
   createPerformance: (payload) => request('/api/performance-checks', { method: 'POST', body: payload }),
+  refreshPerformance: (id) => request(`/api/performance-checks/${id}/refresh`, { method: 'POST' }),
   deletePerformance: (id) => request(`/api/performance-checks/${id}`, { method: 'DELETE' }),
 
   // AI help & jobs

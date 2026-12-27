@@ -63,6 +63,16 @@ public class PlanController {
         return Map.of("status", "ok");
     }
 
+    @PatchMapping("/collections/{collectionId}/groups/{groupId}")
+    public Map<String, String> updateGroup(
+            @PathVariable long collectionId,
+            @PathVariable long groupId,
+            @Valid @RequestBody CreateGroupRequest request
+    ) {
+        planService.updateGroup(currentUser.requireUserId(), collectionId, groupId, request.title());
+        return Map.of("status", "ok");
+    }
+
     @PostMapping("/videos/reorder")
     public Map<String, String> reorderVideos(@RequestBody ReorderVideosRequest request) {
         planService.reorderVideos(currentUser.requireUserId(), request);

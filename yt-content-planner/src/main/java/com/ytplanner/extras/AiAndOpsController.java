@@ -26,6 +26,7 @@ public class AiAndOpsController {
     private final JdbcClient jdbc;
     private final PlanService planService;
     private final ChannelService channelService;
+    private final GeminiClient geminiClient;
     private final CurrentUser currentUser;
     private final AppProperties properties;
 
@@ -33,12 +34,14 @@ public class AiAndOpsController {
             JdbcClient jdbc,
             PlanService planService,
             ChannelService channelService,
+            GeminiClient geminiClient,
             CurrentUser currentUser,
             AppProperties properties
     ) {
         this.jdbc = jdbc;
         this.planService = planService;
         this.channelService = channelService;
+        this.geminiClient = geminiClient;
         this.currentUser = currentUser;
         this.properties = properties;
     }
@@ -77,11 +80,18 @@ public class AiAndOpsController {
         String language = video.effectiveLanguage();
         String currentText = req.currentText() != null ? req.currentText() : "";
 
-        // Never leak server API keys. When no AI key is configured yet, return a helpful language-aware draft template.
+        // Never leak server API keys. Use live Gemini when AI_API_KEY is configured; otherwise return a language-aware offline draft.
         String suggestion;
-        boolean liveAi = properties.ai().isConfigured();
+        boolean liveAi = geminiClient.isConfigured();
         if (liveAi) {
-            suggestion = "[Live AI hook ready — connect " + properties.ai().provider() + " (" + properties.ai().model() + ") adapter for " + jobType + " in " + language + ".]";
+            var rules = channelService.listRules(userId, video.channelId()).stream()
+                    .map(r -> r.ruleText())
+                    .toList();
+            String prompt = GeminiClient.buildCreatorPrompt(
+                    jobType, language, video.effectiveAudience(), video.effectiveTone(),
+                    rules, video.title(), currentText, video.generatedChapters()
+            );
+            suggestion = geminiClient.generate(prompt);
         } else {
             suggestion = buildLocalDraft(jobType, language, video.title(), video.generatedChapters());
         }

@@ -2,6 +2,7 @@ package com.ytplanner;
 
 import com.ytplanner.plan.ChecklistService;
 import com.ytplanner.plan.PlanModels.ScriptBlockDto;
+import com.ytplanner.youtube.YouTubeService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -79,5 +80,48 @@ class YtContentPlannerApplicationTests {
                 "NOTES", "Script", List.of()
         );
         assertFalse(badShort.ready());
+    }
+
+    @Test
+    void extractsYouTubeVideoIdsFromSupportedUrls() {
+        assertEquals("dQw4w9WgXcQ", YouTubeService.extractVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+        assertEquals("dQw4w9WgXcQ", YouTubeService.extractVideoId("https://youtu.be/dQw4w9WgXcQ?t=42"));
+        assertEquals("dQw4w9WgXcQ", YouTubeService.extractVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ"));
+        assertEquals("dQw4w9WgXcQ", YouTubeService.extractVideoId("dQw4w9WgXcQ"));
+        assertNull(YouTubeService.extractVideoId("https://example.com/not-youtube"));
+    }
+
+    @Test
+    void rejectsVideoFromDifferentYouTubeChannel() {
+        assertDoesNotThrow(() -> YouTubeService.assertMatchingChannel(
+                "UC_TECHMOODLY", "TechMoodly", "UC_TECHMOODLY", "TechMoodly"));
+
+        var ex = assertThrows(com.ytplanner.common.ApiException.class,
+                () -> YouTubeService.assertMatchingChannel(
+                        "UC_TECHMOODLY", "TechMoodly", "UC_OTHER", "Other Channel"));
+        assertEquals("YOUTUBE_CHANNEL_MISMATCH", ex.getCode());
+        assertTrue(ex.getMessage().contains("TechMoodly"));
+        assertTrue(ex.getMessage().contains("Other Channel"));
+        assertTrue(ex.getMessage().contains("UC_TECHMOODLY"));
+        assertTrue(ex.getMessage().contains("UC_OTHER"));
+    }
+
+    @Test
+    void parsesYouTubeIsoDurations() {
+        assertEquals(92, YouTubeService.parseIsoDurationSec("PT1M32S"));
+        assertEquals(3665, YouTubeService.parseIsoDurationSec("PT1H1M5S"));
+        assertEquals(45, YouTubeService.parseIsoDurationSec("PT45S"));
+        assertNull(YouTubeService.parseIsoDurationSec("invalid"));
+    }
+
+    @Test
+    void geminiPromptRespectsHinglishToneAndChannelRules() {
+        String prompt = com.ytplanner.extras.GeminiClient.buildCreatorPrompt(
+                "HOOKS", "Hinglish", "Indian Java devs", "Friendly",
+                List.of("Avoid clickbait"), "Spring Boot 4 Guide", "Draft notes", null);
+        assertTrue(prompt.contains("Hinglish"));
+        assertTrue(prompt.contains("Do NOT write formal Shuddh Hindi"));
+        assertTrue(prompt.contains("Avoid clickbait"));
+        assertTrue(prompt.contains("Spring Boot 4 Guide"));
     }
 }

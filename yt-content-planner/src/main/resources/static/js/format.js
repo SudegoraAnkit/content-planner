@@ -1,13 +1,13 @@
 export const DEFAULT_TZ = 'Asia/Kolkata';
 
 export const STAGES = [
-  { key: 'IDEA', label: 'Idea', color: '#64748b' },
-  { key: 'SCRIPTING', label: 'Scripting', color: '#8b5cf6' },
-  { key: 'SHOOTING', label: 'Shooting', color: '#f59e0b' },
-  { key: 'EDITING', label: 'Editing', color: '#0ea5e9' },
-  { key: 'READY_TO_UPLOAD', label: 'Ready to upload', color: '#10b981' },
-  { key: 'SCHEDULED', label: 'Scheduled', color: '#6366f1' },
-  { key: 'PUBLISHED', label: 'Published', color: '#22c55e' },
+  { key: 'IDEA', label: 'Idea', color: '#94a3b8', bg: 'rgba(148,163,184,0.14)', border: 'rgba(148,163,184,0.34)', text: '#e2e8f0' },
+  { key: 'SCRIPTING', label: 'Scripting', color: '#a78bfa', bg: 'rgba(139,92,246,0.16)', border: 'rgba(167,139,250,0.40)', text: '#ede9fe' },
+  { key: 'SHOOTING', label: 'Shooting', color: '#fbbf24', bg: 'rgba(245,158,11,0.16)', border: 'rgba(251,191,36,0.42)', text: '#fef3c7' },
+  { key: 'EDITING', label: 'Editing', color: '#38bdf8', bg: 'rgba(14,165,233,0.16)', border: 'rgba(56,189,248,0.42)', text: '#e0f2fe' },
+  { key: 'READY_TO_UPLOAD', label: 'Ready to upload', color: '#34d399', bg: 'rgba(16,185,129,0.16)', border: 'rgba(52,211,153,0.42)', text: '#d1fae5' },
+  { key: 'SCHEDULED', label: 'Scheduled', color: '#818cf8', bg: 'rgba(99,102,241,0.18)', border: 'rgba(129,140,248,0.44)', text: '#e0e7ff' },
+  { key: 'PUBLISHED', label: 'Published', color: '#4ade80', bg: 'rgba(34,197,94,0.16)', border: 'rgba(74,222,128,0.42)', text: '#dcfce7' },
 ];
 
 export const FORMATS = [

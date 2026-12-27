@@ -1,5 +1,7 @@
 import { api } from '../api.js';
-import { STAGES, FORMATS, stageMeta, formatLabel, formatDateTimeIN, escapeHtml } from '../format.js';
+import {
+  STAGES, FORMATS, stageMeta, formatLabel, formatDateTimeIN, toIstDatetimeLocal, istLocalToIso, escapeHtml,
+} from '../format.js';
 
 function loadCollapsedSet(key) {
   try {
@@ -22,6 +24,39 @@ function pluralVideos(n) {
   return `${n} ${n === 1 ? 'video' : 'videos'}`;
 }
 
+function stageBadgeHtml(stageKey) {
+  const st = stageMeta(stageKey);
+  return `<span class="stage-badge" style="background:${st.bg};border-color:${st.border};color:${st.text};"><span class="stage-dot" style="background:${st.color}"></span>${escapeHtml(st.label)}</span>`;
+}
+
+function defaultSlotLocal(usualUploadTime = '18:00') {
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(tomorrow);
+  const get = (t) => parts.find((p) => p.type === t)?.value || '01';
+  return `${get('year')}-${get('month')}-${get('day')}T${usualUploadTime || '18:00'}`;
+}
+
+function computeCourseRollup(coll) {
+  const all = [
+    ...(coll.ungroupedVideos || []),
+    ...(coll.groups || []).flatMap((g) => g.videos || []),
+  ];
+  const scheduled = all.filter((v) => Boolean(v.scheduledAt)).length;
+  const ready = all.filter((v) => v.checklistReady && v.stage !== 'PUBLISHED').length;
+  const failed = all.filter((v) => v.uploadFailed).length;
+  const parts = [
+    `<span>${pluralVideos(coll.totalVideos)}</span>`,
+    `<span>${scheduled} scheduled</span>`,
+    `<span class="${coll.publishedVideos > 0 ? 'rollup-ok' : ''}">${coll.publishedVideos} published</span>`,
+  ];
+  if (ready > 0) parts.push(`<span class="rollup-ok">${ready} ready</span>`);
+  if (failed > 0) parts.push(`<span class="rollup-err">${failed} failed</span>`);
+  return parts.join('<span aria-hidden="true">·</span>');
+}
+
 export async function renderPlanView(container, ctx) {
   const { channel, onOpenVideo, toast } = ctx;
   let viewMode = ctx.planViewMode || 'tree'; // tree | board | table
@@ -34,8 +69,52 @@ export async function renderPlanView(container, ctx) {
   const collapsedColls = loadCollapsedSet(collKey);
   const collapsedGroups = loadCollapsedSet(grpKey);
 
-  // Active drag payload inside the tree view
+  let showEmptyBuckets = false;
+  let openMenuKey = null; // 'new' | 'coll:<id>' | 'grp:<id>' | 'vid:<id>'
+  let openSlotVideoId = null;
+  let editingCollId = null;
+  let editingGroupId = null;
+  let moveModalVideo = null; // { id, title, collectionId, groupId }
   let dragState = null; // { kind: 'coll' | 'group' | 'video', id, collectionId, groupId }
+
+  // Clean up any previous document listeners from an earlier Plan view mount
+  if (container.__planCleanup) container.__planCleanup();
+
+  // Close popovers on outside click / Escape
+  const onDocClick = (e) => {
+    if (!container.querySelector('.capture-bar')) {
+      cleanup();
+      return;
+    }
+    if (e.target.closest('.menu-wrap') || e.target.closest('.split-wrap') || e.target.closest('.vr-slot-cell')) return;
+    if (openMenuKey || openSlotVideoId) {
+      openMenuKey = null;
+      openSlotVideoId = null;
+      render();
+    }
+  };
+  const onDocKey = (e) => {
+    if (!container.querySelector('.capture-bar')) {
+      cleanup();
+      return;
+    }
+    if (e.key === 'Escape' && (openMenuKey || openSlotVideoId || moveModalVideo || editingCollId !== null || editingGroupId !== null)) {
+      openMenuKey = null;
+      openSlotVideoId = null;
+      moveModalVideo = null;
+      editingCollId = null;
+      editingGroupId = null;
+      render();
+    }
+  };
+  const cleanup = () => {
+    document.removeEventListener('click', onDocClick);
+    document.removeEventListener('keydown', onDocKey);
+    if (container.__planCleanup === cleanup) delete container.__planCleanup;
+  };
+  container.__planCleanup = cleanup;
+  document.addEventListener('click', onDocClick);
+  document.addEventListener('keydown', onDocKey);
 
   const loadData = async () => {
     if (viewMode === 'tree') {
@@ -43,143 +122,6 @@ export async function renderPlanView(container, ctx) {
     } else {
       videos = await api.listVideos(channel.id, filters);
     }
-  };
-
-  const drawVideoPillRow = (v, idx, listLen, listMeta) => {
-    const st = stageMeta(v.stage);
-    const metaAttr = `data-list-coll="${listMeta.collectionId ?? ''}" data-list-grp="${listMeta.groupId ?? ''}" data-list-bucket="${listMeta.bucket || ''}"`;
-    return `
-      <div class="video-row" draggable="true" data-video-id="${v.id}" data-vidx="${idx}" ${metaAttr}>
-        <div class="row" style="min-width:0;flex:1;">
-          <span class="drag-handle" title="Drag to reorder or move">⠿</span>
-          <span class="stage-dot" style="background:${st.color}"></span>
-          <span style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(v.title)}</span>
-          <span class="pill">${escapeHtml(formatLabel(v.format))}</span>
-          ${v.uploadFailed ? `<span class="pill pill-err">Upload failed</span>` : ''}
-        </div>
-        <div class="row small muted">
-          <span class="pill" style="border-color:${st.color}55">${escapeHtml(st.label)}</span>
-          <span title="Checklist progress">${v.checklistCompleted}/${v.checklistTotal}</span>
-          <span style="min-width:92px;text-align:right;">${v.scheduledAt ? escapeHtml(formatDateTimeIN(v.scheduledAt, channel.timezone)) : 'No slot'}</span>
-          <button type="button" class="btn btn-ghost btn-sm" data-move-video="-1" data-video-id="${v.id}" data-vidx="${idx}" ${metaAttr} ${idx === 0 ? 'disabled' : ''} title="Move up">↑</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-move-video="1" data-video-id="${v.id}" data-vidx="${idx}" ${metaAttr} ${idx === listLen - 1 ? 'disabled' : ''} title="Move down">↓</button>
-        </div>
-      </div>
-    `;
-  };
-
-  const drawTree = () => {
-    const collections = treeData?.collections || [];
-    const oneOffs = treeData?.oneOffVideos || [];
-    const shorts = treeData?.shorts || [];
-
-    const collHtml = collections.map((c, idx) => {
-      const typeLabel = c.type === 'COURSE' ? 'Course' : 'Show';
-      const groupLabel = c.type === 'COURSE' ? 'Module' : 'Season';
-      const isCollapsed = collapsedColls.has(c.id);
-      const ugList = c.ungroupedVideos || [];
-      return `
-        <div class="coll-card ${isCollapsed ? 'collapsed' : ''}" data-coll-id="${c.id}" data-coll-idx="${idx}">
-          <div class="coll-header" draggable="true" data-drag-coll="${c.id}">
-            <div class="row-wrap" style="min-width:0;">
-              <span class="drag-handle" title="Drag to reorder ${typeLabel.toLowerCase()}">⠿</span>
-              <button type="button" class="collapse-btn" data-toggle-coll="${c.id}" title="${isCollapsed ? 'Expand' : 'Collapse'} ${typeLabel.toLowerCase()}">
-                ${isCollapsed ? '▸' : '▾'}
-              </button>
-              <span class="pill pill-info">${typeLabel}</span>
-              <strong>${escapeHtml(c.title)}</strong>
-              <span class="pill" title="Total videos in this ${typeLabel.toLowerCase()}">${pluralVideos(c.totalVideos)}</span>
-              <span class="pill pill-ok">${c.publishedVideos}/${c.totalVideos} published</span>
-              ${c.language ? `<span class="pill">${escapeHtml(c.language)}</span>` : ''}
-            </div>
-            <div class="row">
-              <button type="button" class="btn btn-secondary btn-sm" data-move-coll="-1" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move up">↑</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-move-coll="1" data-idx="${idx}" ${idx === collections.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-add-group="${c.id}" data-group-label="${groupLabel}">+ ${groupLabel}</button>
-              <button type="button" class="btn btn-sm" data-add-coll-video="${c.id}" data-coll-type="${c.type}">+ Video</button>
-            </div>
-          </div>
-          <div class="coll-body">
-            ${(c.groups || []).map((g, gIdx) => {
-              const gCollapsed = collapsedGroups.has(g.id);
-              const gv = g.videos || [];
-              return `
-                <div class="group-box ${gCollapsed ? 'collapsed' : ''}" data-drop-zone="video" data-zone-coll="${c.id}" data-zone-grp="${g.id}" data-group-card="${g.id}" data-coll-id="${c.id}" data-gidx="${gIdx}">
-                  <div class="between mb-1" draggable="true" data-drag-group="${g.id}" data-coll-id="${c.id}">
-                    <div class="row-wrap">
-                      <span class="drag-handle" title="Drag to reorder ${groupLabel.toLowerCase()}">⠿</span>
-                      <button type="button" class="collapse-btn" data-toggle-grp="${g.id}" title="${gCollapsed ? 'Expand' : 'Collapse'} ${groupLabel.toLowerCase()}">
-                        ${gCollapsed ? '▸' : '▾'}
-                      </button>
-                      <strong>${escapeHtml(groupLabel)}: ${escapeHtml(g.title)}</strong>
-                      <span class="pill">${pluralVideos(g.totalVideos)}</span>
-                      <span class="pill pill-ok">${g.publishedVideos}/${g.totalVideos} published</span>
-                    </div>
-                    <div class="row">
-                      <button type="button" class="btn btn-ghost btn-sm" data-move-grp="-1" data-coll-id="${c.id}" data-gidx="${gIdx}" ${gIdx === 0 ? 'disabled' : ''} title="Move up">↑</button>
-                      <button type="button" class="btn btn-ghost btn-sm" data-move-grp="1" data-coll-id="${c.id}" data-gidx="${gIdx}" ${gIdx === c.groups.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
-                      <button type="button" class="btn btn-secondary btn-sm" data-add-grp-video="${g.id}" data-coll-id="${c.id}" data-coll-type="${c.type}">+ Add</button>
-                    </div>
-                  </div>
-                  <div class="group-videos">
-                    ${gv.length
-                      ? gv.map((v, vIdx) => drawVideoPillRow(v, vIdx, gv.length, { collectionId: c.id, groupId: g.id })).join('')
-                      : `<div class="drop-empty-hint">No videos in this ${groupLabel.toLowerCase()} yet — drag a video here or click + Add.</div>`}
-                  </div>
-                </div>
-              `;
-            }).join('')}
-            <div class="group-box" data-drop-zone="video" data-zone-coll="${c.id}" data-zone-grp="">
-              <div class="between mb-1">
-                <span class="row">
-                  <span class="small muted"><strong>Unassigned videos</strong></span>
-                  <span class="pill">${pluralVideos(ugList.length)}</span>
-                </span>
-              </div>
-              ${ugList.length
-                ? ugList.map((v, vIdx) => drawVideoPillRow(v, vIdx, ugList.length, { collectionId: c.id, groupId: null })).join('')
-                : `<div class="drop-empty-hint">Drop a video here to keep it in ${escapeHtml(c.title)} without a ${groupLabel.toLowerCase()}.</div>`}
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
-
-    return `
-      <div class="between row-wrap mb-2">
-        <div class="row-wrap">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-new-course">+ New course</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-new-show">+ New show</button>
-        </div>
-        ${collections.length ? `
-          <div class="row">
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-expand-all">Expand all</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-collapse-all">Collapse all</button>
-          </div>
-        ` : ''}
-      </div>
-      ${collHtml || `<div class="empty-state mb-2">No courses or shows in ${escapeHtml(channel.name)} yet.</div>`}
-      <div class="grid-2 mt-2">
-        <div class="card" data-drop-zone="video" data-zone-coll="" data-zone-grp="" data-zone-bucket="ONE_OFF">
-          <div class="between mb-1">
-            <h3 class="card-title" style="margin:0;">One-off videos</h3>
-            <span class="pill">${pluralVideos(oneOffs.length)}</span>
-          </div>
-          ${oneOffs.length
-            ? oneOffs.map((v, vIdx) => drawVideoPillRow(v, vIdx, oneOffs.length, { collectionId: null, groupId: null, bucket: 'ONE_OFF' })).join('')
-            : `<div class="drop-empty-hint">No one-off videos yet — drag a video here to detach it from a course/show.</div>`}
-        </div>
-        <div class="card" data-drop-zone="video" data-zone-coll="" data-zone-grp="" data-zone-bucket="SHORT">
-          <div class="between mb-1">
-            <h3 class="card-title" style="margin:0;">Shorts</h3>
-            <span class="pill">${pluralVideos(shorts.length)}</span>
-          </div>
-          ${shorts.length
-            ? shorts.map((v, vIdx) => drawVideoPillRow(v, vIdx, shorts.length, { collectionId: null, groupId: null, bucket: 'SHORT' })).join('')
-            : `<div class="drop-empty-hint">No Shorts yet.</div>`}
-        </div>
-      </div>
-    `;
   };
 
   const getVideoList = (collectionId, groupId, bucket) => {
@@ -201,6 +143,309 @@ export async function renderPlanView(container, ctx) {
       .forEach((el) => el.classList.remove('is-dragging', 'drag-over-coll', 'drag-over-zone', 'drop-before', 'drop-after'));
   };
 
+  const drawVideoRow = (v, idx, listLen, listMeta, parentType = null) => {
+    const metaAttr = `data-list-coll="${listMeta.collectionId ?? ''}" data-list-grp="${listMeta.groupId ?? ''}" data-list-bucket="${listMeta.bucket || ''}"`;
+    // Omit redundant Course/Show pill when already nested inside that container
+    const showFormatPill = !parentType || (v.format !== parentType);
+    const checklistLabel = `${v.checklistCompleted}/${v.checklistTotal}`;
+    const checklistTitle = `${v.checklistCompleted} of ${v.checklistTotal} upload checklist items complete`;
+    const slotOpen = openSlotVideoId === v.id;
+    const menuOpen = openMenuKey === `vid:${v.id}`;
+
+    return `
+      <div class="video-row" draggable="true" data-video-id="${v.id}" data-vidx="${idx}" ${metaAttr}>
+        <div class="vr-title-cell">
+          <span class="drag-handle" title="Drag to reorder or move">⠿</span>
+          <span class="vr-index">${String(idx + 1).padStart(2, '0')}</span>
+          <span class="vr-title-text" title="${escapeHtml(v.title)}">${escapeHtml(v.title)}</span>
+          ${showFormatPill ? `<span class="pill">${escapeHtml(formatLabel(v.format))}</span>` : ''}
+          ${v.uploadFailed ? `<span class="pill pill-err">Failed</span>` : ''}
+        </div>
+        <div class="vr-stage-cell">
+          ${stageBadgeHtml(v.stage)}
+        </div>
+        <div class="vr-progress-cell ${v.checklistReady ? 'done' : ''}" title="${escapeHtml(checklistTitle)}" aria-label="${escapeHtml(checklistTitle)}">
+          ${checklistLabel} <span class="unit">checklist</span>
+        </div>
+        <div class="vr-slot-cell">
+          <button type="button" class="slot-btn ${v.scheduledAt ? 'has-slot' : ''}" data-open-slot="${v.id}" title="${v.scheduledAt ? 'Edit IST upload slot' : `Quick-set IST slot (default ${channel.usualUploadTime})`}">
+            ${v.scheduledAt ? escapeHtml(formatDateTimeIN(v.scheduledAt, channel.timezone)) : '+ Slot'}
+          </button>
+          ${slotOpen ? `
+            <div class="slot-popover" data-slot-pop="${v.id}">
+              <label style="margin:0;">Upload slot (IST · Asia/Kolkata)</label>
+              <input type="datetime-local" class="slot-input" value="${escapeHtml(v.scheduledAt ? toIstDatetimeLocal(v.scheduledAt) : defaultSlotLocal(channel.usualUploadTime))}">
+              <div class="row between">
+                ${v.scheduledAt
+                  ? `<button type="button" class="btn btn-ghost btn-sm" data-clear-slot="${v.id}">Clear</button>`
+                  : `<span class="small muted">Default ${escapeHtml(channel.usualUploadTime)}</span>`}
+                <div class="row">
+                  <button type="button" class="btn btn-secondary btn-sm" data-cancel-slot="1">Cancel</button>
+                  <button type="button" class="btn btn-sm" data-save-slot="${v.id}">Save</button>
+                </div>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+        <div class="menu-wrap">
+          <button type="button" class="icon-btn" data-toggle-menu="vid:${v.id}" aria-label="More actions for ${escapeHtml(v.title)}" aria-expanded="${menuOpen ? 'true' : 'false'}">⋯</button>
+          ${menuOpen ? `
+            <div class="popover-menu" role="menu">
+              <button type="button" class="popover-item" data-act-open-video="${v.id}">Open video</button>
+              <button type="button" class="popover-item" data-act-move-modal="${v.id}">Move to module…</button>
+              <div class="popover-sep"></div>
+              <button type="button" class="popover-item" data-move-video="-1" data-video-id="${v.id}" data-vidx="${idx}" ${metaAttr} ${idx === 0 ? 'disabled' : ''}>Move up <span>↑</span></button>
+              <button type="button" class="popover-item" data-move-video="1" data-video-id="${v.id}" data-vidx="${idx}" ${metaAttr} ${idx === listLen - 1 ? 'disabled' : ''}>Move down <span>↓</span></button>
+              <div class="popover-sep"></div>
+              <button type="button" class="popover-item danger" data-act-delete-video="${v.id}">Delete</button>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  };
+
+  const drawTree = () => {
+    const collections = treeData?.collections || [];
+    const oneOffs = treeData?.oneOffVideos || [];
+    const shorts = treeData?.shorts || [];
+    const hasActiveCourses = collections.length > 0;
+
+    // Track empty top-level buckets (One-off / Shorts) so they stay tucked away when active courses exist
+    const showOneOffs = !hasActiveCourses || oneOffs.length > 0 || showEmptyBuckets;
+    const showShorts = !hasActiveCourses || shorts.length > 0 || showEmptyBuckets;
+    const hiddenBuckets = [];
+    if (hasActiveCourses && oneOffs.length === 0 && !showEmptyBuckets) hiddenBuckets.push('One-off videos');
+    if (hasActiveCourses && shorts.length === 0 && !showEmptyBuckets) hiddenBuckets.push('Shorts');
+    for (const c of collections) {
+      if ((c.ungroupedVideos || []).length === 0 && !showEmptyBuckets) {
+        if (!hiddenBuckets.includes('Unassigned')) hiddenBuckets.push('Unassigned');
+      }
+    }
+
+    const collHtml = collections.map((c, idx) => {
+      const typeLabel = c.type === 'COURSE' ? 'Course' : 'Show';
+      const groupLabel = c.type === 'COURSE' ? 'Module' : 'Season';
+      const isCollapsed = collapsedColls.has(c.id);
+      const ugList = c.ungroupedVideos || [];
+      const collMenuOpen = openMenuKey === `coll:${c.id}`;
+      const showUnassigned = ugList.length > 0 || showEmptyBuckets;
+
+      return `
+        <div class="coll-card ${isCollapsed ? 'collapsed' : ''}" data-coll-id="${c.id}" data-coll-idx="${idx}">
+          <div class="coll-header" draggable="true" data-drag-coll="${c.id}">
+            <div class="coll-title-block">
+              <div class="row-wrap" style="gap:8px;min-width:0;">
+                <span class="drag-handle" title="Drag to reorder ${typeLabel.toLowerCase()}">⠿</span>
+                <button type="button" class="collapse-btn" data-toggle-coll="${c.id}" aria-label="${isCollapsed ? 'Expand' : 'Collapse'} ${escapeHtml(c.title)}" title="${isCollapsed ? 'Expand' : 'Collapse'}">
+                  ${isCollapsed ? '▸' : '▾'}
+                </button>
+                <span class="pill pill-info">${typeLabel}</span>
+                ${editingCollId === c.id ? `
+                  <form class="inline-title-form" data-rename-coll-form="${c.id}">
+                    <input type="text" class="inline-title-input" value="${escapeHtml(c.title)}" maxlength="200" required>
+                    <button type="submit" class="btn btn-sm">Save</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-cancel-rename-coll="1">Cancel</button>
+                  </form>
+                ` : `
+                  <strong class="coll-title-text" data-dbl-rename-coll="${c.id}" title="Double-click to edit ${typeLabel.toLowerCase()} title">${escapeHtml(c.title)}</strong>
+                `}
+                ${c.language ? `<span class="pill">${escapeHtml(c.language)}</span>` : ''}
+              </div>
+              <div class="coll-rollup">
+                ${computeCourseRollup(c)}
+              </div>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn btn-ghost btn-sm" data-add-group="${c.id}" data-group-label="${groupLabel}">+ ${groupLabel}</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-add-coll-video="${c.id}" data-coll-type="${c.type}">+ Video</button>
+              <div class="menu-wrap">
+                <button type="button" class="icon-btn" data-toggle-menu="coll:${c.id}" aria-label="More actions for ${escapeHtml(c.title)}" aria-expanded="${collMenuOpen ? 'true' : 'false'}">⋯</button>
+                ${collMenuOpen ? `
+                  <div class="popover-menu" role="menu">
+                    <button type="button" class="popover-item" data-act-rename-coll="${c.id}">Edit title</button>
+                    <div class="popover-sep"></div>
+                    <button type="button" class="popover-item" data-move-coll="-1" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''}>Move up <span>↑</span></button>
+                    <button type="button" class="popover-item" data-move-coll="1" data-idx="${idx}" ${idx === collections.length - 1 ? 'disabled' : ''}>Move down <span>↓</span></button>
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div class="coll-body">
+            ${(c.groups || []).map((g, gIdx) => {
+              const gCollapsed = collapsedGroups.has(g.id);
+              const gv = g.videos || [];
+              const gMenuOpen = openMenuKey === `grp:${g.id}`;
+              const isEmpty = gv.length === 0;
+              const modCode = `${c.type === 'SHOW' ? 'S' : 'M'}${gIdx + 1}`;
+              return `
+                <div class="group-section ${gCollapsed ? 'collapsed' : ''} ${isEmpty ? 'is-empty' : ''}" data-drop-zone="video" data-zone-coll="${c.id}" data-zone-grp="${g.id}" data-group-card="${g.id}" data-coll-id="${c.id}" data-gidx="${gIdx}">
+                  <div class="group-header" draggable="true" data-drag-group="${g.id}" data-coll-id="${c.id}">
+                    <div class="row-wrap" style="gap:8px;min-width:0;flex:1;">
+                      <span class="drag-handle" title="Drag to reorder ${groupLabel.toLowerCase()}">⠿</span>
+                      ${isEmpty
+                        ? `<span class="collapse-spacer" aria-hidden="true"></span>`
+                        : `<button type="button" class="collapse-btn" data-toggle-grp="${g.id}" aria-label="${gCollapsed ? 'Expand' : 'Collapse'} ${escapeHtml(g.title)}">${gCollapsed ? '▸' : '▾'}</button>`}
+                      <span class="mod-badge ${isEmpty ? '' : 'has-videos'}">${modCode}</span>
+                      ${editingGroupId === g.id ? `
+                        <form class="inline-title-form" data-rename-grp-form="${g.id}" data-coll-id="${c.id}">
+                          <input type="text" class="inline-title-input" value="${escapeHtml(g.title)}" maxlength="200" required>
+                          <button type="submit" class="btn btn-sm">Save</button>
+                          <button type="button" class="btn btn-ghost btn-sm" data-cancel-rename-grp="1">Cancel</button>
+                        </form>
+                      ` : `
+                        <span class="mod-title coll-title-text" data-dbl-rename-grp="${g.id}" title="Double-click to edit ${groupLabel.toLowerCase()} title">${escapeHtml(g.title)}</span>
+                      `}
+                    </div>
+                    <div class="row" style="gap:8px;">
+                      <span class="mod-meta">${pluralVideos(g.totalVideos)}${g.totalVideos > 0 ? ` · ${g.publishedVideos} published` : ''}</span>
+                      <button type="button" class="btn btn-ghost btn-sm" data-add-grp-video="${g.id}" data-coll-id="${c.id}" data-coll-type="${c.type}">+ Add</button>
+                      <div class="menu-wrap">
+                        <button type="button" class="icon-btn" data-toggle-menu="grp:${g.id}" aria-label="More actions for ${escapeHtml(g.title)}" aria-expanded="${gMenuOpen ? 'true' : 'false'}">⋯</button>
+                        ${gMenuOpen ? `
+                          <div class="popover-menu" role="menu">
+                            <button type="button" class="popover-item" data-act-rename-grp="${g.id}">Edit title</button>
+                            <div class="popover-sep"></div>
+                            <button type="button" class="popover-item" data-move-grp="-1" data-coll-id="${c.id}" data-gidx="${gIdx}" ${gIdx === 0 ? 'disabled' : ''}>Move up <span>↑</span></button>
+                            <button type="button" class="popover-item" data-move-grp="1" data-coll-id="${c.id}" data-gidx="${gIdx}" ${gIdx === c.groups.length - 1 ? 'disabled' : ''}>Move down <span>↓</span></button>
+                          </div>
+                        ` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  ${!isEmpty ? `
+                    <div class="group-videos">
+                      <div class="video-col-head" aria-hidden="true">
+                        <span>Video</span>
+                        <span>Stage</span>
+                        <span>Checklist</span>
+                        <span style="text-align:right;">Slot (IST)</span>
+                        <span></span>
+                      </div>
+                      ${gv.map((v, vIdx) => drawVideoRow(v, vIdx, gv.length, { collectionId: c.id, groupId: g.id }, c.type)).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+
+            ${showUnassigned ? `
+              <div class="group-section ${ugList.length === 0 ? 'is-empty' : ''}" data-drop-zone="video" data-zone-coll="${c.id}" data-zone-grp="">
+                <div class="group-header">
+                  <div class="row" style="gap:8px;">
+                    <span class="collapse-spacer" aria-hidden="true"></span>
+                    <span class="mod-badge">UN</span>
+                    <span class="mod-title">Unassigned videos</span>
+                  </div>
+                  <span class="mod-meta">${pluralVideos(ugList.length)}</span>
+                </div>
+                ${ugList.length
+                  ? `<div class="group-videos">${ugList.map((v, vIdx) => drawVideoRow(v, vIdx, ugList.length, { collectionId: c.id, groupId: null }, c.type)).join('')}</div>`
+                  : `<div class="drop-empty-hint" style="margin:6px 10px 10px;">Drop a video here to keep it in ${escapeHtml(c.title)} without a ${groupLabel.toLowerCase()}.</div>`}
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const showBucketGrid = showOneOffs || showShorts;
+
+    return `
+      ${collections.length ? `
+        <div class="tree-toolbar">
+          <span class="small muted">${collections.length} ${collections.length === 1 ? 'course / show' : 'courses & shows'}</span>
+          <div class="row" style="gap:4px;">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-expand-all">Expand all</button>
+            <span class="muted small">·</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-collapse-all">Collapse all</button>
+          </div>
+        </div>
+      ` : ''}
+
+      ${collHtml || `<div class="empty-state mb-2">No courses or shows in ${escapeHtml(channel.name)} yet. Use <strong>+ New</strong> above to create one.</div>`}
+
+      ${showBucketGrid ? `
+        <div class="bucket-grid">
+          ${showOneOffs ? `
+            <div class="card" data-drop-zone="video" data-zone-coll="" data-zone-grp="" data-zone-bucket="ONE_OFF">
+              <div class="between mb-1">
+                <h3 class="card-title" style="margin:0;">One-off videos</h3>
+                <span class="small muted">${pluralVideos(oneOffs.length)}</span>
+              </div>
+              ${oneOffs.length
+                ? oneOffs.map((v, vIdx) => drawVideoRow(v, vIdx, oneOffs.length, { collectionId: null, groupId: null, bucket: 'ONE_OFF' }, 'ONE_OFF')).join('')
+                : `<div class="drop-empty-hint">Drop a video here to detach it from a course or show.</div>`}
+            </div>
+          ` : ''}
+          ${showShorts ? `
+            <div class="card" data-drop-zone="video" data-zone-coll="" data-zone-grp="" data-zone-bucket="SHORT">
+              <div class="between mb-1">
+                <h3 class="card-title" style="margin:0;">Shorts</h3>
+                <span class="small muted">${pluralVideos(shorts.length)}</span>
+              </div>
+              ${shorts.length
+                ? shorts.map((v, vIdx) => drawVideoRow(v, vIdx, shorts.length, { collectionId: null, groupId: null, bucket: 'SHORT' }, 'SHORT')).join('')
+                : `<div class="drop-empty-hint">No Shorts yet.</div>`}
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
+
+      ${hiddenBuckets.length ? `
+        <div class="empty-buckets-bar">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-empty">
+            Show empty buckets (${hiddenBuckets.length})
+          </button>
+        </div>
+      ` : (hasActiveCourses && showEmptyBuckets ? `
+        <div class="empty-buckets-bar">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-empty">
+            Hide empty buckets
+          </button>
+        </div>
+      ` : '')}
+    `;
+  };
+
+  const renderMoveModal = () => {
+    if (!moveModalVideo) return '';
+    const collections = treeData?.collections || [];
+    const currentColl = collections.find((c) => c.id === moveModalVideo.collectionId) || null;
+    const groups = currentColl?.groups || [];
+    return `
+      <div class="modal-backdrop" id="move-backdrop">
+        <div class="modal-card" style="max-width:440px;">
+          <div class="between mb-2">
+            <h3 style="margin:0;">Move video</h3>
+            <button type="button" class="icon-btn" id="move-close">✕</button>
+          </div>
+          <p class="small muted" style="margin:0 0 12px;">${escapeHtml(moveModalVideo.title)}</p>
+          <div class="field">
+            <label>Course / Show</label>
+            <select id="mm-coll">
+              <option value="">Standalone (One-off video)</option>
+              ${collections.map((c) => `<option value="${c.id}" ${moveModalVideo.collectionId === c.id ? 'selected' : ''}>${c.type === 'COURSE' ? 'Course' : 'Show'}: ${escapeHtml(c.title)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label id="mm-grp-label">${currentColl?.type === 'SHOW' ? 'Season' : 'Module'}</label>
+            <select id="mm-grp" ${currentColl ? '' : 'disabled'}>
+              <option value="">Unassigned</option>
+              ${groups.map((g) => `<option value="${g.id}" ${moveModalVideo.groupId === g.id ? 'selected' : ''}>${escapeHtml(g.title)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="row" style="justify-content:flex-end;margin-top:14px;">
+            <button type="button" class="btn btn-secondary btn-sm" id="move-cancel">Cancel</button>
+            <button type="button" class="btn btn-sm" id="move-save">Move</button>
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
   const drawBoard = () => `
     <div class="board-wrap">
       ${STAGES.map((st) => {
@@ -216,8 +461,8 @@ export async function renderPlanView(container, ctx) {
                 <div style="font-weight:600;">${escapeHtml(v.title)}</div>
                 <div class="row-wrap">
                   <span class="pill">${escapeHtml(formatLabel(v.format))}</span>
-                  <span class="pill">${v.checklistCompleted}/${v.checklistTotal}</span>
-                  ${v.uploadFailed ? `<span class="pill pill-err">Upload failed</span>` : ''}
+                  <span class="pill ${v.checklistReady ? 'pill-ok' : ''}" title="${v.checklistCompleted} of ${v.checklistTotal} upload checklist items complete">${v.checklistCompleted}/${v.checklistTotal} checklist</span>
+                  ${v.uploadFailed ? `<span class="pill pill-err">Failed</span>` : ''}
                 </div>
                 ${v.scheduledAt ? `<div class="small muted">${escapeHtml(formatDateTimeIN(v.scheduledAt, channel.timezone))}</div>` : ''}
               </div>
@@ -240,7 +485,7 @@ export async function renderPlanView(container, ctx) {
           <option value="">All formats</option>
           ${FORMATS.map((f) => `<option value="${f.key}" ${filters.format === f.key ? 'selected' : ''}>${escapeHtml(f.label)}</option>`).join('')}
         </select>
-        <button class="btn btn-secondary btn-sm" id="tbl-apply">Filter</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="tbl-apply">Filter</button>
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -255,23 +500,20 @@ export async function renderPlanView(container, ctx) {
             </tr>
           </thead>
           <tbody>
-            ${videos.length ? videos.map((v) => {
-              const st = stageMeta(v.stage);
-              return `
-                <tr class="clickable" data-video-id="${v.id}">
-                  <td>
-                    <strong>${escapeHtml(v.title)}</strong>
-                    ${v.collectionTitle ? `<div class="small muted">${escapeHtml(v.collectionTitle)}${v.groupTitle ? ` › ${escapeHtml(v.groupTitle)}` : ' › Unassigned'}</div>` : ''}
-                    ${v.uploadFailed ? `<span class="pill pill-err">Upload failed</span>` : ''}
-                  </td>
-                  <td>${escapeHtml(formatLabel(v.format))}</td>
-                  <td><span class="pill" style="border-color:${st.color}55"><span class="stage-dot" style="background:${st.color}"></span>${escapeHtml(st.label)}</span></td>
-                  <td>${escapeHtml(v.effectiveLanguage || '')}</td>
-                  <td><span class="pill ${v.checklistReady ? 'pill-ok' : 'pill-warn'}">${v.checklistCompleted}/${v.checklistTotal}</span></td>
-                  <td class="small muted">${v.scheduledAt ? escapeHtml(formatDateTimeIN(v.scheduledAt, channel.timezone)) : '—'}</td>
-                </tr>
-              `;
-            }).join('') : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No videos match your filter.</td></tr>`}
+            ${videos.length ? videos.map((v) => `
+              <tr class="clickable" data-video-id="${v.id}">
+                <td>
+                  <strong>${escapeHtml(v.title)}</strong>
+                  ${v.collectionTitle ? `<div class="small muted">${escapeHtml(v.collectionTitle)}${v.groupTitle ? ` › ${escapeHtml(v.groupTitle)}` : ' › Unassigned'}</div>` : ''}
+                  ${v.uploadFailed ? `<span class="pill pill-err">Upload failed</span>` : ''}
+                </td>
+                <td>${escapeHtml(formatLabel(v.format))}</td>
+                <td>${stageBadgeHtml(v.stage)}</td>
+                <td>${escapeHtml(v.effectiveLanguage || '')}</td>
+                <td><span class="pill ${v.checklistReady ? 'pill-ok' : 'pill-warn'}" title="${v.checklistCompleted} of ${v.checklistTotal} upload checklist items complete">${v.checklistCompleted}/${v.checklistTotal} checklist</span></td>
+                <td class="small muted">${v.scheduledAt ? escapeHtml(formatDateTimeIN(v.scheduledAt, channel.timezone)) : 'Unscheduled'}</td>
+              </tr>
+            `).join('') : `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No videos match your filter.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -279,6 +521,257 @@ export async function renderPlanView(container, ctx) {
   `;
 
   const bindTreeInteractions = () => {
+    container.querySelector('#btn-toggle-empty')?.addEventListener('click', () => {
+      showEmptyBuckets = !showEmptyBuckets;
+      render();
+    });
+
+    // Overflow menus (⋯)
+    container.querySelectorAll('[data-toggle-menu]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openSlotVideoId = null;
+        const key = btn.dataset.toggleMenu;
+        openMenuKey = openMenuKey === key ? null : key;
+        render();
+      });
+    });
+
+    // Inline Course / Show title rename (from ⋯ menu or double-click)
+    const startRenameColl = (id) => {
+      openMenuKey = null;
+      openSlotVideoId = null;
+      editingCollId = id;
+      render();
+      const input = container.querySelector(`[data-rename-coll-form="${id}"] .inline-title-input`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    };
+    container.querySelectorAll('[data-act-rename-coll]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startRenameColl(Number(btn.dataset.actRenameColl));
+      });
+    });
+    container.querySelectorAll('[data-dbl-rename-coll]').forEach((el) => {
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        startRenameColl(Number(el.dataset.dblRenameColl));
+      });
+    });
+    container.querySelectorAll('[data-cancel-rename-coll]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        editingCollId = null;
+        render();
+      });
+    });
+    container.querySelectorAll('[data-rename-coll-form]').forEach((form) => {
+      form.addEventListener('click', (e) => e.stopPropagation());
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = Number(form.dataset.renameCollForm);
+        const newTitle = form.querySelector('.inline-title-input').value.trim();
+        if (!newTitle) return;
+        try {
+          await api.updateCollection(id, { title: newTitle });
+          editingCollId = null;
+          toast('Course title updated', 'ok');
+          await loadData();
+          render();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    // Inline Module / Season title rename (from ⋯ menu or double-click)
+    const startRenameGrp = (id) => {
+      openMenuKey = null;
+      openSlotVideoId = null;
+      editingCollId = null;
+      editingGroupId = id;
+      render();
+      const input = container.querySelector(`[data-rename-grp-form="${id}"] .inline-title-input`);
+      if (input) {
+        input.focus();
+        input.select();
+      }
+    };
+    container.querySelectorAll('[data-act-rename-grp]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startRenameGrp(Number(btn.dataset.actRenameGrp));
+      });
+    });
+    container.querySelectorAll('[data-dbl-rename-grp]').forEach((el) => {
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        startRenameGrp(Number(el.dataset.dblRenameGrp));
+      });
+    });
+    container.querySelectorAll('[data-cancel-rename-grp]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        editingGroupId = null;
+        render();
+      });
+    });
+    container.querySelectorAll('[data-rename-grp-form]').forEach((form) => {
+      form.addEventListener('click', (e) => e.stopPropagation());
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const grpId = Number(form.dataset.renameGrpForm);
+        const collId = Number(form.dataset.collId);
+        const newTitle = form.querySelector('.inline-title-input').value.trim();
+        if (!newTitle) return;
+        try {
+          await api.updateGroup(collId, grpId, newTitle);
+          editingGroupId = null;
+          toast('Module title updated', 'ok');
+          await loadData();
+          render();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    // Overflow menu actions
+    container.querySelectorAll('[data-act-open-video]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMenuKey = null;
+        onOpenVideo(Number(btn.dataset.actOpenVideo));
+      });
+    });
+    container.querySelectorAll('[data-act-move-modal]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const vid = Number(btn.dataset.actMoveModal);
+        openMenuKey = null;
+        // Locate video inside treeData
+        const all = [
+          ...(treeData.oneOffVideos || []),
+          ...(treeData.shorts || []),
+          ...(treeData.collections || []).flatMap((c) => [
+            ...(c.ungroupedVideos || []),
+            ...(c.groups || []).flatMap((g) => g.videos || []),
+          ]),
+        ];
+        const found = all.find((x) => x.id === vid);
+        if (found) {
+          moveModalVideo = {
+            id: found.id,
+            title: found.title,
+            collectionId: found.collectionId,
+            groupId: found.groupId,
+          };
+          render();
+        }
+      });
+    });
+    container.querySelectorAll('[data-act-delete-video]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const vid = Number(btn.dataset.actDeleteVideo);
+        openMenuKey = null;
+        if (!confirm('Delete this video?')) return;
+        try {
+          await api.deleteVideo(vid);
+          toast('Video deleted', 'ok');
+          await loadData();
+          render();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
+    // Move modal wiring
+    const mmColl = container.querySelector('#mm-coll');
+    const mmGrp = container.querySelector('#mm-grp');
+    const mmLabel = container.querySelector('#mm-grp-label');
+    mmColl?.addEventListener('change', () => {
+      const nextId = mmColl.value ? Number(mmColl.value) : null;
+      const coll = (treeData.collections || []).find((c) => c.id === nextId) || null;
+      mmLabel.textContent = coll?.type === 'SHOW' ? 'Season' : 'Module';
+      if (!coll) {
+        mmGrp.innerHTML = '<option value="">Unassigned</option>';
+        mmGrp.disabled = true;
+      } else {
+        mmGrp.disabled = false;
+        mmGrp.innerHTML = '<option value="">Unassigned</option>'
+          + (coll.groups || []).map((g) => `<option value="${g.id}">${escapeHtml(g.title)}</option>`).join('');
+      }
+    });
+    const closeMove = () => { moveModalVideo = null; render(); };
+    container.querySelector('#move-close')?.addEventListener('click', closeMove);
+    container.querySelector('#move-cancel')?.addEventListener('click', closeMove);
+    container.querySelector('#move-backdrop')?.addEventListener('click', (e) => {
+      if (e.target.id === 'move-backdrop') closeMove();
+    });
+    container.querySelector('#move-save')?.addEventListener('click', async () => {
+      const collVal = mmColl.value ? Number(mmColl.value) : null;
+      const grpVal = collVal && mmGrp.value ? Number(mmGrp.value) : null;
+      try {
+        await api.updateVideo(moveModalVideo.id, {
+          collectionId: collVal,
+          clearCollection: !collVal,
+          groupId: grpVal,
+          clearGroup: !collVal || !grpVal,
+        });
+        moveModalVideo = null;
+        toast('Video moved', 'ok');
+        await loadData();
+        render();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // Inline IST slot popover
+    container.querySelectorAll('[data-open-slot]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMenuKey = null;
+        const vid = Number(btn.dataset.openSlot);
+        openSlotVideoId = openSlotVideoId === vid ? null : vid;
+        render();
+      });
+    });
+    container.querySelectorAll('.slot-popover').forEach((pop) => {
+      pop.addEventListener('click', (e) => e.stopPropagation());
+    });
+    container.querySelectorAll('[data-cancel-slot]').forEach((btn) => {
+      btn.addEventListener('click', (e) => { e.stopPropagation(); openSlotVideoId = null; render(); });
+    });
+    container.querySelectorAll('[data-save-slot]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const vid = Number(btn.dataset.saveSlot);
+        const pop = btn.closest('.slot-popover');
+        const val = pop.querySelector('.slot-input').value;
+        if (!val) return;
+        try {
+          await api.updateSlot(vid, istLocalToIso(val));
+          openSlotVideoId = null;
+          toast('Upload slot saved (IST)', 'ok');
+          await loadData();
+          render();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+    container.querySelectorAll('[data-clear-slot]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const vid = Number(btn.dataset.clearSlot);
+        try {
+          await api.updateSlot(vid, null);
+          openSlotVideoId = null;
+          toast('Upload slot cleared', 'ok');
+          await loadData();
+          render();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
     // Collapse / Expand Courses & Shows
     container.querySelectorAll('[data-toggle-coll]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -319,10 +812,11 @@ export async function renderPlanView(container, ctx) {
       render();
     });
 
-    // Video ↑ / ↓ buttons
+    // Video Move up / Move down inside overflow menu
     container.querySelectorAll('[data-move-video]').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
+        openMenuKey = null;
         const collId = btn.dataset.listColl ? Number(btn.dataset.listColl) : null;
         const grpId = btn.dataset.listGrp ? Number(btn.dataset.listGrp) : null;
         const bucket = btn.dataset.listBucket || '';
@@ -344,10 +838,13 @@ export async function renderPlanView(container, ctx) {
       });
     });
 
-    // Drag Courses / Shows to reorder
+    // Drag Courses / Shows to reorder (and accept dropped videos when collapsed)
     container.querySelectorAll('[data-drag-coll]').forEach((header) => {
       header.addEventListener('dragstart', (e) => {
-        if (e.target.closest('button')) { e.preventDefault(); return; }
+        if (editingCollId !== null || e.target.closest('button') || e.target.closest('input') || e.target.closest('form')) {
+          e.preventDefault();
+          return;
+        }
         const id = Number(header.dataset.dragColl);
         dragState = { kind: 'coll', id };
         e.dataTransfer.effectAllowed = 'move';
@@ -392,7 +889,6 @@ export async function renderPlanView(container, ctx) {
             render();
           } catch (err) { toast(err.message, 'err'); }
         } else if (dragState.kind === 'video' && card.classList.contains('collapsed')) {
-          // Dropping a video onto a collapsed Course/Show places it in that course's unassigned list
           e.preventDefault();
           e.stopPropagation();
           const videoId = dragState.id;
@@ -413,14 +909,17 @@ export async function renderPlanView(container, ctx) {
     // Drag Modules / Seasons to reorder inside the same Course/Show
     container.querySelectorAll('[data-drag-group]').forEach((header) => {
       header.addEventListener('dragstart', (e) => {
-        if (e.target.closest('button')) { e.preventDefault(); return; }
+        if (editingGroupId !== null || e.target.closest('button') || e.target.closest('input') || e.target.closest('form')) {
+          e.preventDefault();
+          return;
+        }
         e.stopPropagation();
         const id = Number(header.dataset.dragGroup);
         const collectionId = Number(header.dataset.collId);
         dragState = { kind: 'group', id, collectionId };
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', `group:${id}`);
-        header.closest('.group-box')?.classList.add('is-dragging');
+        header.closest('.group-section')?.classList.add('is-dragging');
       });
       header.addEventListener('dragend', () => { dragState = null; clearDragStyles(); });
     });
@@ -461,10 +960,10 @@ export async function renderPlanView(container, ctx) {
       });
     });
 
-    // Drag Videos to reorder or move across modules/courses/standalone
+    // Drag Videos to reorder or move across modules/courses/buckets
     container.querySelectorAll('.video-row[draggable="true"]').forEach((row) => {
       row.addEventListener('dragstart', (e) => {
-        if (e.target.closest('button')) { e.preventDefault(); return; }
+        if (e.target.closest('button') || e.target.closest('.slot-popover')) { e.preventDefault(); return; }
         e.stopPropagation();
         const id = Number(row.dataset.videoId);
         dragState = {
@@ -525,7 +1024,7 @@ export async function renderPlanView(container, ctx) {
       });
     });
 
-    // Drop video into an empty module, unassigned box, or one-off/short card
+    // Drop video into an empty module, unassigned rail, or bucket card
     container.querySelectorAll('[data-drop-zone="video"]').forEach((zone) => {
       zone.addEventListener('dragover', (e) => {
         if (dragState?.kind !== 'video') return;
@@ -565,6 +1064,8 @@ export async function renderPlanView(container, ctx) {
   };
 
   const render = () => {
+    const newMenuOpen = openMenuKey === 'new';
+
     container.innerHTML = `
       <div class="page-header">
         <div>
@@ -572,23 +1073,40 @@ export async function renderPlanView(container, ctx) {
           <p class="page-subtitle">${escapeHtml(channel.name)} · ${escapeHtml(channel.language)} · IST (${escapeHtml(channel.usualUploadTime)} usual slot)</p>
         </div>
         <div class="seg-tabs">
-          <button class="seg-tab ${viewMode === 'tree' ? 'active' : ''}" data-view="tree">Tree</button>
-          <button class="seg-tab ${viewMode === 'board' ? 'active' : ''}" data-view="board">Board</button>
-          <button class="seg-tab ${viewMode === 'table' ? 'active' : ''}" data-view="table">Table</button>
+          <button type="button" class="seg-tab ${viewMode === 'tree' ? 'active' : ''}" data-view="tree">Tree</button>
+          <button type="button" class="seg-tab ${viewMode === 'board' ? 'active' : ''}" data-view="board">Board</button>
+          <button type="button" class="seg-tab ${viewMode === 'table' ? 'active' : ''}" data-view="table">Table</button>
         </div>
       </div>
 
-      <form class="quick-add" id="quick-add-form">
-        <input id="qa-title" type="text" placeholder="Save a new idea (title only + format)…" required>
-        <select id="qa-format">
-          ${FORMATS.map((f) => `<option value="${f.key}">${escapeHtml(f.label)}</option>`).join('')}
-        </select>
-        <button class="btn" type="submit">+ Save idea</button>
-      </form>
+      <div class="capture-bar">
+        <form class="quick-add" id="quick-add-form">
+          <input id="qa-title" type="text" placeholder="Save a new idea (title only + format)…" required>
+          <select id="qa-format">
+            ${FORMATS.map((f) => `<option value="${f.key}">${escapeHtml(f.label)}</option>`).join('')}
+          </select>
+          <button class="btn" type="submit">+ Save idea</button>
+        </form>
+        ${viewMode === 'tree' ? `
+          <div class="capture-utilities">
+            <div class="split-wrap">
+              <button type="button" class="btn btn-secondary" id="btn-new-split" aria-expanded="${newMenuOpen ? 'true' : 'false'}">+ New ▾</button>
+              ${newMenuOpen ? `
+                <div class="popover-menu" role="menu">
+                  <button type="button" class="popover-item" id="btn-new-course">New course</button>
+                  <button type="button" class="popover-item" id="btn-new-show">New show</button>
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        ` : ''}
+      </div>
 
       <div id="plan-body">
         ${viewMode === 'tree' ? drawTree() : (viewMode === 'board' ? drawBoard() : drawTable())}
       </div>
+
+      ${renderMoveModal()}
     `;
 
     // View mode switch
@@ -596,6 +1114,8 @@ export async function renderPlanView(container, ctx) {
       btn.addEventListener('click', async () => {
         viewMode = btn.dataset.view;
         ctx.planViewMode = viewMode;
+        openMenuKey = null;
+        openSlotVideoId = null;
         await loadData();
         render();
       });
@@ -617,19 +1137,30 @@ export async function renderPlanView(container, ctx) {
       }
     });
 
-    // Open video
+    // + New ▾ split menu
+    container.querySelector('#btn-new-split')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openSlotVideoId = null;
+      openMenuKey = openMenuKey === 'new' ? null : 'new';
+      render();
+    });
+
+    // Open video on row click
     container.querySelectorAll('[data-video-id]').forEach((el) => {
       if (el.tagName === 'BUTTON') return;
       el.addEventListener('click', (e) => {
-        if (e.target.closest('button') || e.target.closest('.drag-handle')) return;
+        if (e.target.closest('button') || e.target.closest('.drag-handle')
+          || e.target.closest('.menu-wrap') || e.target.closest('.vr-slot-cell')) return;
         onOpenVideo(Number(el.dataset.videoId));
       });
     });
 
-    // Tree actions
-    container.querySelector('#btn-new-course')?.addEventListener('click', async () => {
+    // Tree creation actions
+    container.querySelector('#btn-new-course')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      openMenuKey = null;
       const title = prompt('Course title:');
-      if (!title?.trim()) return;
+      if (!title?.trim()) return render();
       try {
         await api.createCollection({ channelId: channel.id, type: 'COURSE', title: title.trim() });
         toast('Course added', 'ok');
@@ -637,9 +1168,11 @@ export async function renderPlanView(container, ctx) {
         render();
       } catch (err) { toast(err.message, 'err'); }
     });
-    container.querySelector('#btn-new-show')?.addEventListener('click', async () => {
+    container.querySelector('#btn-new-show')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      openMenuKey = null;
       const title = prompt('Show title:');
-      if (!title?.trim()) return;
+      if (!title?.trim()) return render();
       try {
         await api.createCollection({ channelId: channel.id, type: 'SHOW', title: title.trim() });
         toast('Show added', 'ok');
@@ -692,7 +1225,9 @@ export async function renderPlanView(container, ctx) {
       });
     });
     container.querySelectorAll('[data-move-coll]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        openMenuKey = null;
         const dir = Number(btn.dataset.moveColl);
         const idx = Number(btn.dataset.idx);
         const list = [...(treeData.collections || [])];
@@ -705,7 +1240,9 @@ export async function renderPlanView(container, ctx) {
       });
     });
     container.querySelectorAll('[data-move-grp]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        openMenuKey = null;
         const collId = Number(btn.dataset.collId);
         const coll = (treeData.collections || []).find((c) => c.id === collId);
         if (!coll) return;
