@@ -77,13 +77,14 @@ export async function renderVideoView(container, ctx) {
               ${s.pinnedToVideo ? `<span class="pill pill-warn">Pinned</span>` : ''}
             </span>
           </div>
-          <textarea class="sugg-text" rows="4">${escapeHtml(s.suggestedText)}</textarea>
+          <textarea class="sugg-text" rows="5">${escapeHtml(s.suggestedText)}</textarea>
           <div class="row-wrap mt-1">
-            <button class="btn btn-sm" data-sugg-act="ACCEPTED">Accept</button>
-            <button class="btn btn-secondary btn-sm" data-sugg-act="EDITED">Save edit</button>
-            <button class="btn btn-danger btn-sm" data-sugg-act="REJECTED">Reject</button>
-            <button class="btn btn-ghost btn-sm" data-sugg-pin="1">Pin to video</button>
-            <button class="btn btn-ghost btn-sm" data-sugg-rule="1">Save as channel rule</button>
+            ${s.jobType === 'TITLES' ? `<button type="button" class="btn btn-indigo btn-sm" data-apply-best-title="${s.id}">Use best title</button>` : ''}
+            <button type="button" class="btn btn-sm" data-sugg-act="ACCEPTED">Accept</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-sugg-act="EDITED">Save edit</button>
+            <button type="button" class="btn btn-danger btn-sm" data-sugg-act="REJECTED">Reject</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sugg-pin="1">Pin to video</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-sugg-rule="1">Save as channel rule</button>
           </div>
         </div>
       `).join('') : `<div class="muted small">Click any button above for suggestions in ${escapeHtml(video.effectiveLanguage)}.</div>`}
@@ -158,8 +159,11 @@ export async function renderVideoView(container, ctx) {
               <button class="btn btn-sm" type="submit">Save details</button>
             </div>
             <div class="field">
-              <label>Title</label>
-              <input name="title" value="${escapeHtml(video.title)}" required>
+              <div class="between mb-1">
+                <label style="margin:0;">Title</label>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refine-title" title="Act as a YouTube content strategist using channel details, rules, and top-performing videos">✨ Refine title</button>
+              </div>
+              <input id="video-title-input" name="title" value="${escapeHtml(video.title)}" required>
             </div>
             <div class="grid-3">
               <div class="field">
@@ -543,11 +547,52 @@ export async function renderVideoView(container, ctx) {
       await onRefreshChannels();
     });
 
+    // One-click Content Strategist title refinement (uses live title input + channel context)
+    container.querySelector('#btn-refine-title')?.addEventListener('click', async () => {
+      const btn = container.querySelector('#btn-refine-title');
+      const liveTitle = container.querySelector('#video-title-input')?.value.trim() || video.title;
+      btn.disabled = true;
+      btn.textContent = 'Refining…';
+      try {
+        const res = await api.generateAi(videoId, 'TITLES', liveTitle);
+        toast(res.liveAi ? 'Strategist title options ready!' : res.message, 'ok');
+        await reload();
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '✨ Refine title';
+      }
+    });
+
+    // Apply BEST title straight from a TITLES suggestion card
+    container.querySelectorAll('[data-apply-best-title]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const card = btn.closest('[data-sugg-id]');
+        const text = card?.querySelector('.sugg-text')?.value || '';
+        const bestMatch = text.match(/^BEST:\s*(.+)$/m);
+        const firstLine = bestMatch
+          ? bestMatch[1].trim()
+          : (text.split('\n').map((l) => l.replace(/^\d+\.\s*(?:\[[^\]]+\]\s*)?/, '').trim()).find(Boolean) || '');
+        if (!firstLine) { toast('Could not find a title line to apply.', 'err'); return; }
+        try {
+          video = await api.updateVideo(videoId, { title: firstLine });
+          await api.decideAi(Number(btn.dataset.applyBestTitle), { status: 'ACCEPTED', editedText: text });
+          toast('Title updated!', 'ok');
+          await reload();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    });
+
     // AI Help
     container.querySelectorAll('[data-ai-job]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
-          const res = await api.generateAi(videoId, btn.dataset.aiJob, video.freeScriptNotes || video.description || '');
+          const job = btn.dataset.aiJob;
+          const inputText = job === 'TITLES'
+            ? (container.querySelector('#video-title-input')?.value.trim() || video.title)
+            : (video.freeScriptNotes || video.description || '');
+          const res = await api.generateAi(videoId, job, inputText);
           toast(res.message || 'Suggestion ready', 'ok');
           await reload();
         } catch (err) { toast(err.message, 'err'); }

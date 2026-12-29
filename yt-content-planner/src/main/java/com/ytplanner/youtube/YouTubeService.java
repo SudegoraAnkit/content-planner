@@ -2,6 +2,7 @@ package com.ytplanner.youtube;
 
 import com.ytplanner.channel.ChannelService;
 import com.ytplanner.common.ApiException;
+import com.ytplanner.common.RateLimitService;
 import com.ytplanner.common.TokenCipher;
 import com.ytplanner.config.AppProperties;
 import org.slf4j.Logger;
@@ -51,6 +52,7 @@ public class YouTubeService {
     private final JdbcClient jdbc;
     private final ChannelService channelService;
     private final TokenCipher tokenCipher;
+    private final RateLimitService rateLimitService;
     private final AppProperties properties;
     private final JsonMapper jsonMapper;
     private final HttpClient httpClient;
@@ -59,12 +61,14 @@ public class YouTubeService {
             JdbcClient jdbc,
             ChannelService channelService,
             TokenCipher tokenCipher,
+            RateLimitService rateLimitService,
             AppProperties properties,
             JsonMapper jsonMapper
     ) {
         this.jdbc = jdbc;
         this.channelService = channelService;
         this.tokenCipher = tokenCipher;
+        this.rateLimitService = rateLimitService;
         this.properties = properties;
         this.jsonMapper = jsonMapper;
         this.httpClient = HttpClient.newBuilder()
@@ -189,6 +193,7 @@ public class YouTubeService {
         }
 
         String accessToken = getValidAccessToken(userId, channelId);
+        checkDailyQuota(userId, channelId);
         ConnectedChannel connected = ensureConnectedChannelInfo(userId, channelId, accessToken);
 
         // 1. YouTube Data API v3: snippet + statistics + contentDetails
@@ -421,6 +426,21 @@ public class YouTubeService {
         }
     }
 
+    private void checkDailyQuota(long userId, long channelId) {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        int used = jdbc.sql("SELECT COALESCE(units_used, 0) FROM youtube_quota_usage WHERE user_id = :userId AND channel_id = :channelId AND usage_date = :dt")
+                .param("userId", userId).param("channelId", channelId).param("dt", today)
+                .query(Integer.class).optional().orElse(0);
+        int limit = properties.youtube() != null ? properties.youtube().dailyQuotaLimit() : 10000;
+        if (used >= limit) {
+            throw new ApiException(
+                    org.springframework.http.HttpStatus.TOO_MANY_REQUESTS,
+                    "YOUTUBE_DAILY_QUOTA_REACHED",
+                    "Daily YouTube API quota limit reached (" + used + "/" + limit + " units). Try again after midnight IST."
+            );
+        }
+    }
+
     private JsonNode postForm(String url, Map<String, String> form) {
         try {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url))
@@ -428,7 +448,8 @@ public class YouTubeService {
                     .timeout(Duration.ofSeconds(15))
                     .POST(HttpRequest.BodyPublishers.ofString(encodeForm(form)))
                     .build();
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = rateLimitService.executeWithRetry("Google OAuth token",
+                    () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
             if (res.statusCode() < 200 || res.statusCode() >= 300) {
                 throw ApiException.badRequest("YOUTUBE_API_ERROR",
                         "Google returned HTTP " + res.statusCode() + ": " + truncate(res.body(), 220));
@@ -449,7 +470,8 @@ public class YouTubeService {
                     .timeout(Duration.ofSeconds(15))
                     .GET()
                     .build();
-            HttpResponse<String> res = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> res = rateLimitService.executeWithRetry("YouTube API",
+                    () -> httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
             if (res.statusCode() < 200 || res.statusCode() >= 300) {
                 throw ApiException.badRequest("YOUTUBE_API_ERROR",
                         "YouTube API HTTP " + res.statusCode() + ": " + truncate(res.body(), 220));
@@ -482,6 +504,7 @@ public class YouTubeService {
         channelService.assertOwnsChannel(userId, channelId);
         int days = (requestedDays == 7 || requestedDays == 90) ? requestedDays : 28;
         String accessToken = getValidAccessToken(userId, channelId);
+        checkDailyQuota(userId, channelId);
         ConnectedChannel connected = ensureConnectedChannelInfo(userId, channelId, accessToken);
 
         // 1. Data API v3: channel lifetime stats & avatar
@@ -609,12 +632,62 @@ public class YouTubeService {
             analyticsNote = "YouTube Analytics details unavailable: " + ex.getMessage();
         }
 
-        return new ChannelOverviewDto(
+        Instant fetchedAt = Instant.now();
+        ChannelOverviewDto dto = new ChannelOverviewDto(
                 connected.channelId(), chTitle, customUrl, chThumb,
                 subscribers, hiddenSubs, lifetimeViews, totalVideos,
                 days, start.toString(), end.toString(),
-                current, previous, daily, topVideos, analyticsNote
+                current, previous, daily, topVideos, analyticsNote,
+                fetchedAt.toString(), false
         );
+        saveAnalyticsSnapshot(userId, channelId, days, dto, fetchedAt);
+        return dto;
+    }
+
+    public Optional<ChannelOverviewDto> getSavedAnalyticsSnapshot(long userId, long channelId, int requestedDays) {
+        channelService.assertOwnsChannel(userId, channelId);
+        int days = (requestedDays == 7 || requestedDays == 90) ? requestedDays : 28;
+        return jdbc.sql("""
+                SELECT payload_json, fetched_at
+                FROM channel_analytics_snapshots
+                WHERE user_id = :userId AND channel_id = :channelId AND window_days = :days
+                """)
+                .param("userId", userId).param("channelId", channelId).param("days", days)
+                .query((rs, rowNum) -> {
+                    String raw = rs.getString("payload_json");
+                    Timestamp ts = rs.getTimestamp("fetched_at");
+                    ChannelOverviewDto parsed = jsonMapper.readValue(raw, ChannelOverviewDto.class);
+                    return new ChannelOverviewDto(
+                            parsed.youtubeChannelId(), parsed.channelTitle(), parsed.customUrl(), parsed.thumbnailUrl(),
+                            parsed.subscribers(), parsed.hiddenSubscriberCount(), parsed.lifetimeViews(), parsed.totalVideos(),
+                            parsed.days(), parsed.startDate(), parsed.endDate(),
+                            parsed.current(), parsed.previous(), parsed.daily(), parsed.topVideos(), parsed.analyticsNote(),
+                            ts != null ? ts.toInstant().toString() : parsed.fetchedAt(), true
+                    );
+                })
+                .optional();
+    }
+
+    @Transactional
+    public void saveAnalyticsSnapshot(long userId, long channelId, int days, ChannelOverviewDto dto, Instant fetchedAt) {
+        String payload = jsonMapper.writeValueAsString(dto);
+        int updated = jdbc.sql("""
+                UPDATE channel_analytics_snapshots
+                SET payload_json = :payload, fetched_at = :ts
+                WHERE user_id = :userId AND channel_id = :channelId AND window_days = :days
+                """)
+                .param("payload", payload).param("ts", Timestamp.from(fetchedAt))
+                .param("userId", userId).param("channelId", channelId).param("days", days)
+                .update();
+        if (updated == 0) {
+            jdbc.sql("""
+                    INSERT INTO channel_analytics_snapshots (user_id, channel_id, window_days, payload_json, fetched_at)
+                    VALUES (:userId, :channelId, :days, :payload, :ts)
+                    """)
+                    .param("userId", userId).param("channelId", channelId).param("days", days)
+                    .param("payload", payload).param("ts", Timestamp.from(fetchedAt))
+                    .update();
+        }
     }
 
     private String buildAnalyticsUrl(
@@ -689,7 +762,9 @@ public class YouTubeService {
             PeriodMetrics previous,
             List<DailyPoint> daily,
             List<TopVideoDto> topVideos,
-            String analyticsNote
+            String analyticsNote,
+            String fetchedAt,
+            boolean fromCache
     ) {}
     public record TokenBundle(String accessToken, String refreshToken, String accessExpiresAt, String channelTitle) {}
     public record ConnectResult(String youtubeChannelId, String channelTitle, Instant tokenExpiresAt) {}

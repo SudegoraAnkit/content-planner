@@ -5,12 +5,15 @@ import {
 
 export async function renderPerformanceView(container, ctx) {
   const { channel, toast } = ctx;
-  let checks = await api.listPerformance(channel.id);
+  let analyticsDays = 28;
+  let [checks, savedOverviewRes] = await Promise.all([
+    api.listPerformance(channel.id),
+    api.getChannelAnalytics(channel.id, analyticsDays).catch(() => ({ hasSnapshot: false })),
+  ]);
   let search = '';
   let checkpointFilter = '';
   let fetchedMeta = null; // { youtubeVideoId, title, thumbnailUrl, publishedAt, youtubeChannelTitle, durationSec }
-  let analyticsDays = 28;
-  let channelOverview = null;
+  let channelOverview = savedOverviewRes?.hasSnapshot ? savedOverviewRes.data : null;
   let analyticsLoading = false;
   let analyticsError = '';
 
@@ -135,6 +138,10 @@ export async function renderPerformanceView(container, ctx) {
                 · ${formatNumberIN(ov.totalVideos)} videos
                 · ${formatNumberIN(ov.lifetimeViews)} lifetime views
                 · ${escapeHtml(formatDateIN(ov.startDate, channel.timezone))} – ${escapeHtml(formatDateIN(ov.endDate, channel.timezone))}
+              </div>
+              <div class="small muted" style="margin-top:2px;">
+                ${ov.fetchedAt ? `Fetched on <strong>${escapeHtml(formatDateTimeIN(ov.fetchedAt, channel.timezone))} IST</strong>` : ''}
+                ${ov.fromCache ? ` · <span class="pill" style="padding:1px 6px;font-size:10.5px;">Saved</span>` : ` · <span class="pill pill-ok" style="padding:1px 6px;font-size:10.5px;">Fresh</span>`}
               </div>
             </div>
           </div>
@@ -277,41 +284,37 @@ export async function renderPerformanceView(container, ctx) {
     container.innerHTML = `
       <div class="page-header">
         <div>
-          <h2 class="page-title">Performance checks</h2>
+          <h2 class="page-title">Performance</h2>
           <p class="page-subtitle">${escapeHtml(channel.name)} · Lakh/crore formatting (e.g. 12,50,000 and ₹1,00,000) · Live YouTube Data & Analytics sync.</p>
         </div>
       </div>
 
+      <!-- SECTION 1: YouTube Channel Analytics -->
+      <div class="perf-section-header">
+        <div class="perf-section-title-row">
+          <span class="perf-section-dot yt"></span>
+          <h3 class="perf-section-title">Channel analytics from YouTube</h3>
+          <span class="pill pill-info">Live API</span>
+        </div>
+        <span class="small muted">Channel-wide totals & last ${analyticsDays} days from YouTube Studio</span>
+      </div>
+
       ${renderChannelOverviewPanel()}
 
-      ${checks.length ? `
-        <div class="grid-4 mb-2">
-          <div class="card kpi-card">
-            <div class="small muted">Tracked videos</div>
-            <div class="kpi-val">${formatNumberIN(kpi.uniqueCount)}</div>
-            <div class="small muted">${formatNumberIN(checks.length)} total check${checks.length === 1 ? '' : 's'}</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="small muted">Total views</div>
-            <div class="kpi-val">${formatNumberIN(kpi.totalViews)}</div>
-            <div class="small muted">Latest check per video</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="small muted">Total watch hours</div>
-            <div class="kpi-val">${kpi.totalWatchHours.toFixed(2)}</div>
-            <div class="small muted">From YouTube Analytics</div>
-          </div>
-          <div class="card kpi-card">
-            <div class="small muted">Top video</div>
-            <div class="kpi-title" title="${escapeHtml(kpi.top?.videoTitle || kpi.top?.youtubeUrl || '')}">${escapeHtml(kpi.top?.videoTitle || kpi.top?.youtubeUrl || '—')}</div>
-            <div class="small muted">${kpi.top ? `${formatNumberIN(kpi.top.views)} views` : '—'}</div>
-          </div>
+      <!-- SECTION 2: Log a Performance Check -->
+      <div class="perf-section-divider"></div>
+      <div class="perf-section-header">
+        <div class="perf-section-title-row">
+          <span class="perf-section-dot log"></span>
+          <h3 class="perf-section-title">Log a performance check</h3>
+          <span class="pill">Manual / Fetch</span>
         </div>
-      ` : ''}
+        <span class="small muted">Save a 24H, 72H, or 7D snapshot with what worked, what dragged, and your next experiment</span>
+      </div>
 
       <form class="card stack mb-2" id="perf-form">
         <div class="between">
-          <h3 class="card-title" style="margin:0;">Log a performance check</h3>
+          <span class="small muted">Paste a link from <strong>${escapeHtml(channel.name)}</strong> or click <strong>Load</strong> on any Top Video above.</span>
           ${channel.youtubeConnected
             ? `<span class="pill pill-ok">YouTube connected</span>`
             : `<span class="pill pill-warn">Connect YouTube in Settings to auto-fetch</span>`}
@@ -358,7 +361,40 @@ export async function renderPerformanceView(container, ctx) {
         <div><button class="btn btn-sm" type="submit">Save check</button></div>
       </form>
 
+      <!-- SECTION 3: Previously Checked Videos -->
+      <div class="perf-section-divider"></div>
+      <div class="perf-section-header">
+        <div class="perf-section-title-row">
+          <span class="perf-section-dot hist"></span>
+          <h3 class="perf-section-title">Previously checked videos</h3>
+          <span class="pill">${formatNumberIN(checks.length)} saved</span>
+        </div>
+        <span class="small muted">Summary & history of checks you logged for ${escapeHtml(channel.name)}</span>
+      </div>
+
       ${checks.length ? `
+        <div class="grid-4 mb-2">
+          <div class="card kpi-card">
+            <div class="small muted">Tracked videos</div>
+            <div class="kpi-val">${formatNumberIN(kpi.uniqueCount)}</div>
+            <div class="small muted">${formatNumberIN(checks.length)} total check${checks.length === 1 ? '' : 's'}</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="small muted">Saved check views</div>
+            <div class="kpi-val">${formatNumberIN(kpi.totalViews)}</div>
+            <div class="small muted">Latest check per tracked video</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="small muted">Saved watch hours</div>
+            <div class="kpi-val">${kpi.totalWatchHours.toFixed(2)}</div>
+            <div class="small muted">Across logged checks</div>
+          </div>
+          <div class="card kpi-card">
+            <div class="small muted">Top checked video</div>
+            <div class="kpi-title" title="${escapeHtml(kpi.top?.videoTitle || kpi.top?.youtubeUrl || '')}">${escapeHtml(kpi.top?.videoTitle || kpi.top?.youtubeUrl || '—')}</div>
+            <div class="small muted">${kpi.top ? `${formatNumberIN(kpi.top.views)} views` : '—'}</div>
+          </div>
+        </div>
         <div class="row-wrap mb-1" style="justify-content:space-between;">
           <input id="perf-search" type="search" placeholder="Search saved checks by title…" value="${escapeHtml(search)}" style="max-width:280px;">
           <div class="seg-tabs">
@@ -455,14 +491,28 @@ export async function renderPerformanceView(container, ctx) {
       </div>
     `;
 
-    const fetchOverview = async (days = analyticsDays) => {
+    const loadSavedOverview = async (days) => {
+      analyticsDays = days;
+      analyticsError = '';
+      try {
+        const res = await api.getChannelAnalytics(channel.id, days);
+        channelOverview = res?.hasSnapshot ? res.data : null;
+      } catch (err) {
+        channelOverview = null;
+        analyticsError = err.message;
+      }
+      render();
+    };
+
+    const refreshOverview = async (days = analyticsDays) => {
       analyticsDays = days;
       analyticsLoading = true;
       analyticsError = '';
       render();
       try {
-        channelOverview = await api.getChannelAnalytics(channel.id, days);
-        toast(`Loaded ${days}-day YouTube analytics`, 'ok');
+        const res = await api.refreshChannelAnalytics(channel.id, days);
+        channelOverview = res?.data || null;
+        toast(`Refreshed ${days}-day YouTube analytics`, 'ok');
       } catch (err) {
         analyticsError = err.message;
         toast(err.message, 'err');
@@ -472,17 +522,9 @@ export async function renderPerformanceView(container, ctx) {
       }
     };
 
-    container.querySelector('#btn-fetch-overview')?.addEventListener('click', () => fetchOverview(analyticsDays));
+    container.querySelector('#btn-fetch-overview')?.addEventListener('click', () => refreshOverview(analyticsDays));
     container.querySelectorAll('[data-ov-days]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const d = Number(btn.dataset.ovDays);
-        if (channelOverview && channel.youtubeConnected) {
-          fetchOverview(d);
-        } else {
-          analyticsDays = d;
-          render();
-        }
-      });
+      btn.addEventListener('click', () => loadSavedOverview(Number(btn.dataset.ovDays)));
     });
     container.querySelectorAll('[data-load-top]').forEach((btn) => {
       btn.addEventListener('click', () => {

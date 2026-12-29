@@ -79,21 +79,51 @@ public class AiAndOpsController {
         String jobType = req.jobType() == null ? "HOOKS" : req.jobType().trim().toUpperCase();
         String language = video.effectiveLanguage();
         String currentText = req.currentText() != null ? req.currentText() : "";
+        String activeTitle = ("TITLES".equals(jobType) && !currentText.isBlank())
+                ? currentText.trim()
+                : video.title();
+        var channel = channelService.getChannel(userId, video.channelId());
 
-        // Never leak server API keys. Use live Gemini when AI_API_KEY is configured; otherwise return a language-aware offline draft.
+        // Gather top-performing saved titles from performance_checks (zero extra YouTube quota!)
+        List<String> topTitles = jdbc.sql("""
+                SELECT video_title, MAX(views) AS max_views
+                FROM performance_checks
+                WHERE user_id = :userId AND channel_id = :channelId
+                  AND video_title IS NOT NULL AND video_title <> ''
+                GROUP BY video_title
+                ORDER BY max_views DESC
+                LIMIT 5
+                """)
+                .param("userId", userId)
+                .param("channelId", video.channelId())
+                .query((rs, rowNum) -> rs.getString("video_title") + " (" + rs.getLong("max_views") + " views)")
+                .list();
+
         String suggestion;
         boolean liveAi = geminiClient.isConfigured();
         if (liveAi) {
-            var rules = channelService.listRules(userId, video.channelId()).stream()
-                    .map(r -> r.ruleText())
-                    .toList();
-            String prompt = GeminiClient.buildCreatorPrompt(
-                    jobType, language, video.effectiveAudience(), video.effectiveTone(),
-                    rules, video.title(), currentText, video.generatedChapters()
-            );
+            var rules = channel.rules().stream().map(r -> r.ruleText()).toList();
+            String prompt = GeminiClient.buildCreatorPrompt(jobType, new GeminiClient.StrategyContext(
+                    channel.name(),
+                    language,
+                    video.effectiveAudience(),
+                    video.effectiveTone(),
+                    rules,
+                    channel.youtubeConnected(),
+                    channel.youtubeChannelId(),
+                    null,
+                    topTitles,
+                    video.format(),
+                    video.collectionTitle(),
+                    video.groupTitle(),
+                    activeTitle,
+                    video.description(),
+                    currentText,
+                    video.generatedChapters()
+            ));
             suggestion = geminiClient.generate(prompt);
         } else {
-            suggestion = buildLocalDraft(jobType, language, video.title(), video.generatedChapters());
+            suggestion = buildLocalDraft(jobType, language, activeTitle, video.generatedChapters());
         }
 
         KeyHolder kh = new GeneratedKeyHolder();
@@ -210,8 +240,20 @@ public class AiAndOpsController {
                     ? "1. \"" + title + "\" — 90% log ye ek mistake kar dete hain.\n2. Seedha point pe aate hain: aaj hum dekhenge exact steps.\n3. End tak rukna, last step sabse important hai."
                     : "1. The one mistake most people make with \"" + title + "\".\n2. Here is the exact step-by-step breakdown.\n3. Stay till the end for the biggest takeaway.";
             case "TITLES" -> hinglish
-                    ? "1. " + title + " (Step-by-Step Guide)\n2. " + title + " — Ye Galti Mat Karna!\n3. 10 Minute Me Samjho: " + title
-                    : "1. " + title + " (Complete Guide)\n2. Don't Make This Mistake: " + title + "\n3. " + title + " Explained Simply";
+                    ? "BEST: " + title + " — Complete Step-by-Step Guide\n"
+                    + "WHY: Clear outcome + keeps it honest and searchable for Indian viewers.\n"
+                    + "OPTIONS:\n"
+                    + "1. [Curiosity] " + title + " — Jo Koi Nahi Batata\n"
+                    + "2. [Benefit] 10 Minute Me Seekho: " + title + "\n"
+                    + "3. [Mistake/Warning] " + title + " — Ye Galti Mat Karna!\n"
+                    + "4. [Search/SEO] " + title + " Tutorial (Hinglish)"
+                    : "BEST: " + title + " — Complete Step-by-Step Guide\n"
+                    + "WHY: Clear outcome and strong search clarity.\n"
+                    + "OPTIONS:\n"
+                    + "1. [Curiosity] What Nobody Tells You About " + title + "\n"
+                    + "2. [Benefit] Learn " + title + " the Easy Way\n"
+                    + "3. [Mistake/Warning] Don't Make This Mistake: " + title + "\n"
+                    + "4. [Search/SEO] " + title + " Full Tutorial";
             case "CHAPTERS" -> (chapters != null && !chapters.isBlank())
                     ? chapters
                     : "00:00 Intro\n00:30 Main problem\n02:00 Step-by-step walkthrough\n05:00 Common mistakes & wrap-up";

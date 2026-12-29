@@ -9,7 +9,7 @@ function readCookie(name) {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-async function request(path, options = {}) {
+async function request(path, options = {}, attempt = 0) {
   const method = (options.method || 'GET').toUpperCase();
   const headers = { Accept: 'application/json', ...(options.headers || {}) };
   if (options.body !== undefined) {
@@ -29,6 +29,14 @@ async function request(path, options = {}) {
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
+  // Automatic client-side retry with growing gap for transient errors on idempotent GETs
+  if (method === 'GET' && attempt < 2 && [429, 502, 503, 504].includes(res.status)) {
+    const retryAfterSec = Number(res.headers.get('Retry-After')) || 0;
+    const waitMs = Math.min(4000, Math.max(600 * (attempt + 1), retryAfterSec * 1000));
+    await new Promise((r) => setTimeout(r, waitMs));
+    return request(path, options, attempt + 1);
+  }
+
   const text = await res.text();
   let data = null;
   if (text) {
@@ -40,6 +48,7 @@ async function request(path, options = {}) {
     err.status = res.status;
     err.code = data?.code || 'HTTP_ERROR';
     err.fields = data?.fields || null;
+    err.retryAfterSeconds = data?.retryAfterSeconds || null;
     throw err;
   }
   return data;
@@ -69,6 +78,8 @@ export const api = {
     request(`/api/channels/${channelId}/youtube/fetch-stats`, { method: 'POST', body: { youtubeUrl } }),
   getChannelAnalytics: (channelId, days = 28) =>
     request(`/api/channels/${channelId}/youtube/analytics?days=${days}`),
+  refreshChannelAnalytics: (channelId, days = 28) =>
+    request(`/api/channels/${channelId}/youtube/analytics/refresh?days=${days}`, { method: 'POST' }),
 
   // Plan: tree, collections, videos
   getTree: (channelId) => request(`/api/channels/${channelId}/tree`),

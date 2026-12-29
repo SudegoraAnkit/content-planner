@@ -17,7 +17,42 @@ const state = {
   tab: 'plan', // plan | calendar | performance | settings | video
   activeVideoId: null,
   planViewMode: 'tree',
+  channelMenuOpen: false,
 };
+
+function channelInitials(name) {
+  const words = String(name || 'C').trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return (words[0] || 'C').slice(0, 2).toUpperCase();
+}
+
+const CH_GRADIENTS = [
+  'linear-gradient(135deg, #e11d48 0%, #6366f1 100%)',
+  'linear-gradient(135deg, #0ea5e9 0%, #6366f1 100%)',
+  'linear-gradient(135deg, #10b981 0%, #0d9488 100%)',
+  'linear-gradient(135deg, #f59e0b 0%, #ef4444 100%)',
+];
+
+function chGrad(idx) {
+  return CH_GRADIENTS[idx % CH_GRADIENTS.length];
+}
+
+document.addEventListener('click', (e) => {
+  if (!state.channelMenuOpen) return;
+  if (e.target.closest('.ch-switcher-wrap')) return;
+  state.channelMenuOpen = false;
+  root.querySelector('.ch-switcher-wrap')?.classList.remove('open');
+  root.querySelector('#ch-menu-panel')?.remove();
+  root.querySelector('#ch-trigger-btn')?.setAttribute('aria-expanded', 'false');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.channelMenuOpen) {
+    state.channelMenuOpen = false;
+    root.querySelector('.ch-switcher-wrap')?.classList.remove('open');
+    root.querySelector('#ch-menu-panel')?.remove();
+    root.querySelector('#ch-trigger-btn')?.setAttribute('aria-expanded', 'false');
+  }
+});
 
 function toast(message, kind = 'info') {
   const el = document.createElement('div');
@@ -84,22 +119,75 @@ async function renderApp() {
         <div>
           <div class="sidebar-section-title">Channel</div>
           <div class="channel-select-row">
-            ${state.channels.length ? `
-              <select id="channel-switcher">
-                ${state.channels.map((c) => `<option value="${c.id}" ${c.id === ch?.id ? 'selected' : ''}>${escapeHtml(c.name)} (${escapeHtml(c.language)})</option>`).join('')}
-              </select>
-            ` : `<div class="muted small" style="padding:0 4px;">No channel yet</div>`}
-            <button class="btn btn-secondary btn-sm" id="btn-new-channel">+ New channel</button>
+            ${ch ? (() => {
+              const chIdx = Math.max(0, state.channels.findIndex((c) => c.id === ch.id));
+              return `
+                <div class="ch-switcher-wrap ${state.channelMenuOpen ? 'open' : ''}">
+                  <button type="button" class="ch-trigger" id="ch-trigger-btn" aria-haspopup="listbox" aria-expanded="${state.channelMenuOpen ? 'true' : 'false'}">
+                    <span class="ch-avatar" style="background:${chGrad(chIdx)}">${escapeHtml(channelInitials(ch.name))}</span>
+                    <span class="ch-trigger-text">
+                      <span class="ch-trigger-name">${escapeHtml(ch.name)}</span>
+                      <span class="ch-trigger-meta">
+                        <span class="status-dot ${ch.youtubeConnected ? 'live' : ''}"></span>
+                        <span>${escapeHtml(ch.language)}${ch.youtubeConnected ? ' · Live' : ''}</span>
+                      </span>
+                    </span>
+                    <svg class="ch-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  ${state.channelMenuOpen ? `
+                    <div class="ch-menu" id="ch-menu-panel" role="listbox">
+                      <div class="ch-menu-label">Switch channel</div>
+                      ${state.channels.map((c, idx) => {
+                        const isActive = c.id === ch.id;
+                        return `
+                          <button type="button" class="ch-option ${isActive ? 'active' : ''}" role="option" aria-selected="${isActive ? 'true' : 'false'}" data-pick-channel="${c.id}">
+                            <span class="ch-avatar sm" style="background:${chGrad(idx)}">${escapeHtml(channelInitials(c.name))}</span>
+                            <span class="ch-opt-text">
+                              <span class="ch-opt-name">${escapeHtml(c.name)}</span>
+                              <span class="ch-opt-meta">
+                                ${escapeHtml(c.language)} · ${c.videoCount || 0} video${c.videoCount === 1 ? '' : 's'}
+                                ${c.youtubeConnected ? ' · <span style="color:#4ade80;">Live</span>' : ''}
+                              </span>
+                            </span>
+                            ${isActive ? `<svg class="ch-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>` : ''}
+                          </button>
+                        `;
+                      }).join('')}
+                      <div class="ch-menu-sep"></div>
+                      <button type="button" class="ch-option ch-opt-add" id="btn-new-channel-menu">
+                        <span class="ch-add-icon">+</span>
+                        <span>Create new channel</span>
+                      </button>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            })() : `
+              <div class="muted small" style="padding:0 4px;">No channel yet</div>
+              <button class="btn btn-secondary btn-sm" id="btn-new-channel">+ New channel</button>
+            `}
           </div>
         </div>
 
         <div>
           <div class="sidebar-section-title">Studio</div>
           <nav class="nav-list">
-            <button class="nav-item ${state.tab === 'plan' || state.tab === 'video' ? 'active' : ''}" data-tab="plan">Plan</button>
-            <button class="nav-item ${state.tab === 'calendar' ? 'active' : ''}" data-tab="calendar">Calendar & Festivals</button>
-            <button class="nav-item ${state.tab === 'performance' ? 'active' : ''}" data-tab="performance">Performance check</button>
-            <button class="nav-item ${state.tab === 'settings' ? 'active' : ''}" data-tab="settings">Settings & Email</button>
+            <button class="nav-item ${state.tab === 'plan' || state.tab === 'video' ? 'active' : ''}" data-tab="plan">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+              <span>Plan</span>
+            </button>
+            <button class="nav-item ${state.tab === 'calendar' ? 'active' : ''}" data-tab="calendar">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              <span>Calendar & Festivals</span>
+            </button>
+            <button class="nav-item ${state.tab === 'performance' ? 'active' : ''}" data-tab="performance">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m7 14 4-4 4 4 5-6"/></svg>
+              <span>Performance check</span>
+            </button>
+            <button class="nav-item ${state.tab === 'settings' ? 'active' : ''}" data-tab="settings">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>Settings & Email</span>
+            </button>
           </nav>
         </div>
 
@@ -121,13 +209,28 @@ async function renderApp() {
     </div>
   `;
 
-  root.querySelector('#channel-switcher')?.addEventListener('change', async (e) => {
-    state.activeChannelId = Number(e.target.value);
-    localStorage.setItem('activeChannelId', String(state.activeChannelId));
-    if (state.tab === 'video') state.tab = 'plan';
-    await renderApp();
+  root.querySelector('#ch-trigger-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.channelMenuOpen = !state.channelMenuOpen;
+    renderApp();
   });
-  root.querySelector('#btn-new-channel').addEventListener('click', promptCreateChannel);
+  root.querySelectorAll('[data-pick-channel]').forEach((btn) => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const nextId = Number(btn.dataset.pickChannel);
+      state.channelMenuOpen = false;
+      state.activeChannelId = nextId;
+      localStorage.setItem('activeChannelId', String(nextId));
+      if (state.tab === 'video') state.tab = 'plan';
+      await renderApp();
+    });
+  });
+  root.querySelector('#btn-new-channel-menu')?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    state.channelMenuOpen = false;
+    await promptCreateChannel();
+  });
+  root.querySelector('#btn-new-channel')?.addEventListener('click', promptCreateChannel);
   root.querySelectorAll('[data-tab]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.tab = btn.dataset.tab;

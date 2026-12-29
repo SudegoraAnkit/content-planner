@@ -91,11 +91,24 @@ public class YouTubeController {
     }
 
     @GetMapping("/channels/{channelId}/youtube/analytics")
-    public YouTubeService.ChannelOverviewDto channelAnalytics(
+    public Map<String, Object> channelAnalytics(
             @PathVariable long channelId,
             @RequestParam(defaultValue = "28") int days
     ) {
-        return youtubeService.fetchChannelOverview(currentUser.requireUserId(), channelId, days);
+        var saved = youtubeService.getSavedAnalyticsSnapshot(currentUser.requireUserId(), channelId, days);
+        if (saved.isPresent()) {
+            return Map.of("hasSnapshot", true, "data", saved.get());
+        }
+        return Map.of("hasSnapshot", false, "days", (days == 7 || days == 90) ? days : 28);
+    }
+
+    @PostMapping("/channels/{channelId}/youtube/analytics/refresh")
+    public Map<String, Object> refreshChannelAnalytics(
+            @PathVariable long channelId,
+            @RequestParam(defaultValue = "28") int days
+    ) {
+        var fresh = youtubeService.fetchChannelOverview(currentUser.requireUserId(), channelId, days);
+        return Map.of("hasSnapshot", true, "data", fresh);
     }
 
     private String buildCallbackUri(HttpServletRequest request) {

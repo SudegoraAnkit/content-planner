@@ -116,12 +116,34 @@ class YtContentPlannerApplicationTests {
 
     @Test
     void geminiPromptRespectsHinglishToneAndChannelRules() {
-        String prompt = com.ytplanner.extras.GeminiClient.buildCreatorPrompt(
-                "HOOKS", "Hinglish", "Indian Java devs", "Friendly",
-                List.of("Avoid clickbait"), "Spring Boot 4 Guide", "Draft notes", null);
-        assertTrue(prompt.contains("Hinglish"));
+        String prompt = com.ytplanner.extras.GeminiClient.buildCreatorPrompt("TITLES",
+                new com.ytplanner.extras.GeminiClient.StrategyContext(
+                        "TechMoodly", "Hinglish", "Indian Java devs", "Friendly",
+                        List.of("Avoid clickbait"), true, "UC_TEST", null,
+                        List.of("Odoo ORM Secrets (12500 views)"),
+                        "COURSE", "Odoo 20", "Domain Understanding",
+                        "What is in this course?", "Overview of modules", "", null));
+        assertTrue(prompt.contains("content strategist"));
+        assertTrue(prompt.contains("TechMoodly"));
+        assertTrue(prompt.contains("Odoo ORM Secrets (12500 views)"));
+        assertTrue(prompt.contains("Odoo 20 > Domain Understanding"));
         assertTrue(prompt.contains("Do NOT write formal Shuddh Hindi"));
         assertTrue(prompt.contains("Avoid clickbait"));
-        assertTrue(prompt.contains("Spring Boot 4 Guide"));
+        assertTrue(prompt.contains("BEST:"));
+    }
+
+    @Test
+    void rateLimiterBlocksBurstAboveLimitAndIdentifiesRetryableStatuses() {
+        var limiter = new com.ytplanner.common.RateLimitService();
+        assertTrue(limiter.tryAcquire("test:user1", 2, 60).allowed());
+        assertTrue(limiter.tryAcquire("test:user1", 2, 60).allowed());
+        var blocked = limiter.tryAcquire("test:user1", 2, 60);
+        assertFalse(blocked.allowed());
+        assertTrue(blocked.retryAfterSeconds() >= 1);
+
+        assertTrue(com.ytplanner.common.RateLimitService.isRetryableStatus(429));
+        assertTrue(com.ytplanner.common.RateLimitService.isRetryableStatus(503));
+        assertFalse(com.ytplanner.common.RateLimitService.isRetryableStatus(400));
+        assertFalse(com.ytplanner.common.RateLimitService.isRetryableStatus(403));
     }
 }

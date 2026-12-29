@@ -39,21 +39,71 @@ function defaultSlotLocal(usualUploadTime = '18:00') {
   return `${get('year')}-${get('month')}-${get('day')}T${usualUploadTime || '18:00'}`;
 }
 
-function computeCourseRollup(coll) {
+const COLL_GRADIENTS = [
+  'linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%)',
+  'linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%)',
+  'linear-gradient(135deg, #10b981 0%, #0d9488 100%)',
+  'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)',
+  'linear-gradient(135deg, #ec4899 0%, #e11d48 100%)',
+];
+
+function monogramFor(title) {
+  const words = String(title || 'C').trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+  return (words[0] || 'C').slice(0, 2).toUpperCase();
+}
+
+function collectAllTreeVideos(data) {
+  if (!data) return [];
+  return [
+    ...(data.oneOffVideos || []),
+    ...(data.shorts || []),
+    ...(data.collections || []).flatMap((c) => [
+      ...(c.ungroupedVideos || []),
+      ...(c.groups || []).flatMap((g) => g.videos || []),
+    ]),
+  ];
+}
+
+function computeCourseStats(coll) {
   const all = [
     ...(coll.ungroupedVideos || []),
     ...(coll.groups || []).flatMap((g) => g.videos || []),
   ];
   const scheduled = all.filter((v) => Boolean(v.scheduledAt)).length;
   const ready = all.filter((v) => v.checklistReady && v.stage !== 'PUBLISHED').length;
+  const published = coll.publishedVideos || 0;
   const failed = all.filter((v) => v.uploadFailed).length;
+  const wip = all.filter((v) => v.stage !== 'IDEA' && v.stage !== 'PUBLISHED' && !v.checklistReady && !v.scheduledAt).length;
+  return { total: coll.totalVideos || all.length, scheduled, ready, published, failed, wip };
+}
+
+function renderCourseProgressBar(stats) {
+  if (!stats.total) return '';
+  const pct = (n) => ((n / stats.total) * 100).toFixed(1);
+  const donePct = Math.round(((stats.published + stats.ready) / stats.total) * 100);
+  return `
+    <div class="coll-progress-wrap" title="${stats.published} published · ${stats.ready} ready · ${stats.scheduled} scheduled">
+      <div class="coll-progress-track">
+        ${stats.published > 0 ? `<div class="coll-progress-seg pub" style="width:${pct(stats.published)}%"></div>` : ''}
+        ${stats.ready > 0 ? `<div class="coll-progress-seg ready" style="width:${pct(stats.ready)}%"></div>` : ''}
+        ${stats.scheduled > 0 ? `<div class="coll-progress-seg sched" style="width:${pct(stats.scheduled)}%"></div>` : ''}
+        ${stats.wip > 0 ? `<div class="coll-progress-seg wip" style="width:${pct(stats.wip)}%"></div>` : ''}
+      </div>
+      <span class="small muted">${donePct}% ready/live</span>
+    </div>
+  `;
+}
+
+function computeCourseRollup(coll) {
+  const stats = computeCourseStats(coll);
   const parts = [
-    `<span>${pluralVideos(coll.totalVideos)}</span>`,
-    `<span>${scheduled} scheduled</span>`,
-    `<span class="${coll.publishedVideos > 0 ? 'rollup-ok' : ''}">${coll.publishedVideos} published</span>`,
+    `<span>${pluralVideos(stats.total)}</span>`,
+    `<span>${stats.scheduled} scheduled</span>`,
+    `<span class="${stats.published > 0 ? 'rollup-ok' : ''}">${stats.published} published</span>`,
   ];
-  if (ready > 0) parts.push(`<span class="rollup-ok">${ready} ready</span>`);
-  if (failed > 0) parts.push(`<span class="rollup-err">${failed} failed</span>`);
+  if (stats.ready > 0) parts.push(`<span class="rollup-ok">${stats.ready} ready</span>`);
+  if (stats.failed > 0) parts.push(`<span class="rollup-err">${stats.failed} failed</span>`);
   return parts.join('<span aria-hidden="true">·</span>');
 }
 
@@ -240,6 +290,7 @@ export async function renderPlanView(container, ctx) {
                 <button type="button" class="collapse-btn" data-toggle-coll="${c.id}" aria-label="${isCollapsed ? 'Expand' : 'Collapse'} ${escapeHtml(c.title)}" title="${isCollapsed ? 'Expand' : 'Collapse'}">
                   ${isCollapsed ? '▸' : '▾'}
                 </button>
+                <span class="coll-monogram" style="background:${COLL_GRADIENTS[idx % COLL_GRADIENTS.length]}">${escapeHtml(monogramFor(c.title))}</span>
                 <span class="pill pill-info">${typeLabel}</span>
                 ${editingCollId === c.id ? `
                   <form class="inline-title-form" data-rename-coll-form="${c.id}">
@@ -255,6 +306,7 @@ export async function renderPlanView(container, ctx) {
               <div class="coll-rollup">
                 ${computeCourseRollup(c)}
               </div>
+              ${renderCourseProgressBar(computeCourseStats(c))}
             </div>
             <div class="row" style="gap:6px;">
               <button type="button" class="btn btn-ghost btn-sm" data-add-group="${c.id}" data-group-label="${groupLabel}">+ ${groupLabel}</button>
@@ -1063,6 +1115,55 @@ export async function renderPlanView(container, ctx) {
     });
   };
 
+  const renderPlanKpis = () => {
+    const all = viewMode === 'tree' ? collectAllTreeVideos(treeData) : videos;
+    const total = all.length;
+    const ready = all.filter((v) => v.checklistReady && v.stage !== 'PUBLISHED').length;
+    const scheduledList = all.filter((v) => Boolean(v.scheduledAt))
+      .sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt));
+    const upcoming = scheduledList.find((v) => new Date(v.scheduledAt) >= new Date()) || scheduledList[0] || null;
+    const published = all.filter((v) => v.stage === 'PUBLISHED').length;
+    const pubPct = total > 0 ? Math.round((published / total) * 100) : 0;
+    const collCount = viewMode === 'tree' ? (treeData?.collections?.length || 0) : null;
+
+    return `
+      <div class="plan-kpi-strip">
+        <div class="studio-kpi">
+          <div class="studio-kpi-icon slate">🎬</div>
+          <div style="min-width:0;">
+            <div class="studio-kpi-num">${total}</div>
+            <div class="studio-kpi-label">Total videos</div>
+            <div class="studio-kpi-sub">${collCount !== null ? `${collCount} ${collCount === 1 ? 'course/show' : 'courses & shows'}` : escapeHtml(channel.name)}</div>
+          </div>
+        </div>
+        <div class="studio-kpi">
+          <div class="studio-kpi-icon emerald">✓</div>
+          <div style="min-width:0;">
+            <div class="studio-kpi-num">${ready}</div>
+            <div class="studio-kpi-label">Ready to upload</div>
+            <div class="studio-kpi-sub">${ready > 0 ? 'Checklist complete' : 'Finish checklists to upload'}</div>
+          </div>
+        </div>
+        <div class="studio-kpi">
+          <div class="studio-kpi-icon indigo">◷</div>
+          <div style="min-width:0;">
+            <div class="studio-kpi-num">${scheduledList.length}</div>
+            <div class="studio-kpi-label">Scheduled</div>
+            <div class="studio-kpi-sub">${upcoming ? escapeHtml(formatDateTimeIN(upcoming.scheduledAt, channel.timezone)) : 'No upcoming slot'}</div>
+          </div>
+        </div>
+        <div class="studio-kpi">
+          <div class="studio-kpi-icon rose">▶</div>
+          <div style="min-width:0;">
+            <div class="studio-kpi-num">${published}</div>
+            <div class="studio-kpi-label">Published</div>
+            <div class="studio-kpi-sub">${pubPct}% of pipeline live</div>
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
   const render = () => {
     const newMenuOpen = openMenuKey === 'new';
 
@@ -1078,6 +1179,8 @@ export async function renderPlanView(container, ctx) {
           <button type="button" class="seg-tab ${viewMode === 'table' ? 'active' : ''}" data-view="table">Table</button>
         </div>
       </div>
+
+      ${renderPlanKpis()}
 
       <div class="capture-bar">
         <form class="quick-add" id="quick-add-form">
